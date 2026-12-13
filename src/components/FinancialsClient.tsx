@@ -43,7 +43,6 @@ import {
   createExpenseAction,
   updateExpenseAction,
   deleteExpenseAction,
-  createSettlementAction,
   createTransferAction,
 } from "@/app/admin/financials/actions";
 import { toast } from "@/lib/toast";
@@ -61,6 +60,8 @@ interface ExpenseItem {
   date: string;
   notes: string | null;
   isPurchaseInvoice?: boolean;
+  isOrderIncome?: boolean;
+  orderId?: string;
 }
 
 interface TransferItem {
@@ -74,23 +75,6 @@ interface TransferItem {
 }
 
 
-interface SettlementItem {
-  id: string;
-  settlementNumber: string;
-  startDate: string;
-  endDate: string;
-  totalSales: number;
-  totalCOGS: number;
-  totalExpenses: number;
-  netProfit: number;
-  cashTransferred: number;
-  instapayTransferred: number;
-  walletTransferred: number;
-  notes: string | null;
-  status: string;
-  createdAt: string;
-}
-
 interface OrderProfitItem {
   id: string;
   orderNumber: string;
@@ -103,49 +87,6 @@ interface OrderProfitItem {
   orderProfit: number;
   profitMargin: number;
   createdAt: string;
-}
-
-export interface WeeklyPeriodData {
-  weekId: string;
-  startSat: Date;
-  endFri: Date;
-  isCurrentWeek: boolean;
-  isPastWeek: boolean;
-  isLocked: boolean;
-  dbSettlement?: SettlementItem;
-  totalSales: number;
-  totalCOGS: number;
-  totalDiscounts: number;
-  totalExpenses: number;
-  netProfit: number;
-  ordersCount: number;
-  expensesCount: number;
-  cashSales: number;
-  instapaySales: number;
-  walletSales: number;
-  orders: OrderProfitItem[];
-  expenses: ExpenseItem[];
-}
-
-function getSaturdayWeekRange(dateInput: Date | string) {
-  const d = new Date(dateInput);
-  const day = d.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
-  const diffToSat = (day + 1) % 7;
-
-  const startSat = new Date(d);
-  startSat.setDate(d.getDate() - diffToSat);
-  startSat.setHours(0, 0, 0, 0);
-
-  const endFri = new Date(startSat);
-  endFri.setDate(startSat.getDate() + 6);
-  endFri.setHours(23, 59, 59, 999);
-
-  const yyyy = startSat.getFullYear();
-  const mm = String(startSat.getMonth() + 1).padStart(2, "0");
-  const dd = String(startSat.getDate()).padStart(2, "0");
-  const weekId = `STL-${yyyy}${mm}${dd}`;
-
-  return { startSat, endFri, weekId };
 }
 
 interface FinancialsClientProps {
@@ -188,11 +129,23 @@ interface FinancialsClientProps {
   expensesByCategory: Record<string, number>;
   expenses: ExpenseItem[];
   transfers: TransferItem[];
-  settlements: SettlementItem[];
   ordersProfit: OrderProfitItem[];
+  allOrdersSummary: Array<{
+    status: string;
+    subtotalPrice: number;
+    discountAmount: number;
+    createdAt: string;
+  }>;
+  purchaseInvoicesSummary: Array<{
+    invoiceDate: string;
+    subtotal: number;
+    shippingCost: number;
+    discount: number;
+    total: number;
+  }>;
 }
 
-type FinancialTab = "overview" | "pnl" | "cashflow" | "expenses" | "settlements" | "orders" | "forecasting";
+type FinancialTab = "overview" | "pnl" | "expenses" | "orders" | "forecasting";
 type FinancialDateFilter = { preset: DatePreset; startDate: string; endDate: string };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -202,6 +155,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   utilities: "Utilities & Bills",
   salaries: "Salaries & Commissions",
   purchase_invoice: "Purchase Invoices",
+  order_sales: "Order Sales",
   other: "Other Expenses",
   capital: "Capital / Investment",
   external_profit: "External Profits",
@@ -216,6 +170,7 @@ const CATEGORY_LABELS_AR: Record<string, string> = {
   utilities: "خدمات ومرافق",
   salaries: "رواتب وعمولات",
   purchase_invoice: "فواتير شراء وتوريد",
+  order_sales: "مبيعات الطلبات",
   other: "مصروفات أخرى",
   capital: "رأس مال / استثمارات",
   external_profit: "أرباح خارجية",
@@ -259,17 +214,16 @@ export default function FinancialsClient({
   expensesByCategory: _initialExpensesByCategory,
   expenses: allExpenses,
   transfers: allTransfers,
-  settlements: allSettlements,
   ordersProfit: allOrdersProfit,
+  allOrdersSummary,
+  purchaseInvoicesSummary,
 }: FinancialsClientProps) {
   const [activeTab, setActiveTab] = useState<FinancialTab>("overview");
 
   const [tabDateFilters, setTabDateFilters] = useState<Record<FinancialTab, FinancialDateFilter>>(() => ({
     overview: timeRange,
     pnl: timeRange,
-    cashflow: timeRange,
     expenses: timeRange,
-    settlements: timeRange,
     orders: timeRange,
     forecasting: timeRange,
   }));
@@ -295,10 +249,6 @@ export default function FinancialsClient({
     () => allTransfers.filter((transfer) => isDateInFilter(transfer.date, activeDateFilter)),
     [allTransfers, activeDateFilter],
   );
-  const settlements = useMemo(
-    () => allSettlements.filter((settlement) => isDateInFilter(settlement.createdAt, activeDateFilter)),
-    [allSettlements, activeDateFilter],
-  );
 
   const expensesByCategory = useMemo(() => {
     return expenses
@@ -310,16 +260,17 @@ export default function FinancialsClient({
   }, [expenses]);
 
   const paymentAccounts = useMemo(() => {
-    let cashSales = 0;
-    let instapaySales = 0;
-    let walletSales = 0;
-    ordersProfit.forEach((order) => {
-      const value = Number(order.totalPrice || 0);
-      const method = (order.paymentMethod || "cod").toLowerCase();
-      if (method.includes("instapay") || method.includes("card") || method.includes("visa")) instapaySales += value;
-      else if (method.includes("wallet") || method.includes("vodafone") || method.includes("cash_app")) walletSales += value;
-      else if (order.status === "delivered") cashSales += value;
-    });
+    const cashSales = ordersProfit.reduce((sum, order) => sum + Number(order.totalPrice || 0), 0);
+    const instapaySales = 0;
+    const walletSales = 0;
+
+    const accountIncomes = expenses
+      .filter((expense) => expense.type === "income")
+      .reduce((acc, expense) => {
+        const account = expense.paymentAccount || "cash";
+        acc[account] = (acc[account] || 0) + Number(expense.amount || 0);
+        return acc;
+      }, { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>);
 
     const accountExpenses = expenses
       .filter((expense) => (expense.type || "expense") !== "income" && !expense.isPurchaseInvoice && expense.category !== "purchase_invoice")
@@ -328,6 +279,15 @@ export default function FinancialsClient({
         acc[account] = (acc[account] || 0) + Number(expense.amount || 0);
         return acc;
       }, { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>);
+
+    const accountPurchaseInvoices = expenses
+      .filter((expense) => expense.isPurchaseInvoice || expense.category === "purchase_invoice")
+      .reduce((acc, expense) => {
+        const account = expense.paymentAccount || "cash";
+        acc[account] = (acc[account] || 0) + Number(expense.amount || 0);
+        return acc;
+      }, { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>);
+
     const transferAdjustments = transfers.reduce((acc, transfer) => {
       const amount = Number(transfer.amount || 0);
       const fee = Number(transfer.fee || 0);
@@ -336,10 +296,34 @@ export default function FinancialsClient({
       return acc;
     }, { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>);
 
-    const cashOnHand = Math.max(0, cashSales - accountExpenses.cash + transferAdjustments.cash);
-    const instapayVisa = Math.max(0, instapaySales - accountExpenses.instapay_visa + transferAdjustments.instapay_visa);
-    const wallet = Math.max(0, walletSales - accountExpenses.wallet + transferAdjustments.wallet);
-    return { cashOnHand, instapayVisa, wallet, totalLiquidity: cashOnHand + instapayVisa + wallet, cashSales, instapaySales, walletSales };
+    const cashOnHand =
+      cashSales +
+      accountIncomes.cash -
+      accountExpenses.cash -
+      accountPurchaseInvoices.cash +
+      transferAdjustments.cash;
+    const instapayVisa =
+      instapaySales +
+      accountIncomes.instapay_visa -
+      accountExpenses.instapay_visa -
+      accountPurchaseInvoices.instapay_visa +
+      transferAdjustments.instapay_visa;
+    const wallet =
+      walletSales +
+      accountIncomes.wallet -
+      accountExpenses.wallet -
+      accountPurchaseInvoices.wallet +
+      transferAdjustments.wallet;
+
+    return {
+      cashOnHand,
+      instapayVisa,
+      wallet,
+      totalLiquidity: cashOnHand + instapayVisa + wallet,
+      cashSales,
+      instapaySales,
+      walletSales,
+    };
   }, [ordersProfit, expenses, transfers]);
 
   const summary = useMemo(() => {
@@ -365,21 +349,12 @@ export default function FinancialsClient({
       deliveredOrdersCount: ordersProfit.filter((order) => order.status === "delivered").length,
       allOrdersCount: orderCount,
       avgOrderValue: orderCount ? Math.round(totalSales / orderCount) : 0,
-      avgProfitPerOrder: orderCount ? Math.round(netProfit / orderCount) : 0,
+      avgProfitPerOrder: orderCount ? Math.round(grossProfit / orderCount) : 0,
     };
   }, [ordersProfit, expenses, transfers]);
 
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
   const [isTransferOpen, setIsTransferOpen] = useState(false);
-  const [isSettlementModalOpen, setIsSettlementModalOpen] = useState(false);
-
-  const [inspectingWeek, setInspectingWeek] = useState<WeeklyPeriodData | null>(null);
-  const [settlingWeek, setSettlingWeek] = useState<WeeklyPeriodData | null>(null);
-  const [activeInspectTab, setActiveInspectTab] = useState<"orders" | "expenses">("orders");
-
-  const [cashTransferred, setCashTransferred] = useState(0);
-  const [instapayTransferred, setInstapayTransferred] = useState(0);
-  const [walletTransferred, setWalletTransferred] = useState(0);
 
   const [expenseSearch, setExpenseSearch] = useState("");
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState("all");
@@ -388,18 +363,6 @@ export default function FinancialsClient({
 
   const [isPending, startTransition] = useTransition();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const [settlementNotes, setSettlementNotes] = useState("");
-
-  const openSettlingModal = (week: WeeklyPeriodData) => {
-    if (week.isCurrentWeek) return;
-    setSettlingWeek(week);
-    setCashTransferred(week.cashSales);
-    setInstapayTransferred(week.instapaySales);
-    setWalletTransferred(week.walletSales);
-    setSettlementNotes(week.dbSettlement?.notes || "");
-    setErrorMsg(null);
-  };
 
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [modalTransactionType, setModalTransactionType] = useState<"expense" | "income">("expense");
@@ -489,115 +452,19 @@ export default function FinancialsClient({
     });
 
     const filteredExpensesTotal = filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-    const netProfit = filteredOrdersProfit - filteredExpensesTotal;
+    const filteredTransferFees = transfers
+      .filter((tr) => {
+        const trDate = tr.date.split("T")[0];
+        if (start && trDate < start) return false;
+        if (end && trDate > end) return false;
+        return true;
+      })
+      .reduce((sum, tr) => sum + Number(tr.fee || 0), 0);
+    const netProfit = filteredOrdersProfit - filteredExpensesTotal - filteredTransferFees;
     const profitMargin = filteredSalesTotal > 0 ? Math.round((netProfit / filteredSalesTotal) * 100) : 0;
 
     return { netProfit, profitMargin };
-  }, [profitCardFilter, ordersProfit, expenses, summary.netProfit, summary.profitMargin]);
-
-  // Cash Flow tab Card Filters
-  const [cashInflowFilter, setCashInflowFilter] = useState<{
-    preset: DatePreset;
-    startDate: string;
-    endDate: string;
-  }>({
-    preset: "all",
-    startDate: "",
-    endDate: "",
-  });
-
-  const [cashOutflowFilter, setCashOutflowFilter] = useState<{
-    preset: DatePreset;
-    startDate: string;
-    endDate: string;
-  }>({
-    preset: "all",
-    startDate: "",
-    endDate: "",
-  });
-
-  const [netCashFilter, setNetCashFilter] = useState<{
-    preset: DatePreset;
-    startDate: string;
-    endDate: string;
-  }>({
-    preset: "all",
-    startDate: "",
-    endDate: "",
-  });
-
-  const cashInflowData = useMemo(() => {
-    if (cashInflowFilter.preset === "all" || (!cashInflowFilter.startDate && !cashInflowFilter.endDate)) {
-      return { totalSales: summary.totalSales };
-    }
-    const start = cashInflowFilter.startDate;
-    const end = cashInflowFilter.endDate;
-
-    const filteredOrders = ordersProfit.filter((o) => {
-      if (o.status !== "delivered") return false;
-      const orderDate = o.createdAt.split("T")[0];
-      if (start && orderDate < start) return false;
-      if (end && orderDate > end) return false;
-      return true;
-    });
-
-    const totalSales = filteredOrders.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
-    return { totalSales };
-  }, [cashInflowFilter, ordersProfit, summary.totalSales]);
-
-  const cashOutflowData = useMemo(() => {
-    if (cashOutflowFilter.preset === "all" || (!cashOutflowFilter.startDate && !cashOutflowFilter.endDate)) {
-      return { totalOutflow: summary.totalCOGS + summary.totalExpenses };
-    }
-    const start = cashOutflowFilter.startDate;
-    const end = cashOutflowFilter.endDate;
-
-    const filteredOrders = ordersProfit.filter((o) => {
-      const orderDate = o.createdAt.split("T")[0];
-      if (start && orderDate < start) return false;
-      if (end && orderDate > end) return false;
-      return true;
-    });
-    const totalCOGS = filteredOrders.reduce((sum, o) => sum + Number(o.itemsCost || 0), 0);
-
-    const filteredExpenses = expenses.filter((e) => {
-      if (e.type === "income" || e.category === "purchase_invoice" || e.isPurchaseInvoice) return false;
-      const expDate = e.date.split("T")[0];
-      if (start && expDate < start) return false;
-      if (end && expDate > end) return false;
-      return true;
-    });
-    const totalExpenses = filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-    return { totalOutflow: totalCOGS + totalExpenses };
-  }, [cashOutflowFilter, ordersProfit, expenses, summary.totalCOGS, summary.totalExpenses]);
-
-  const netCashData = useMemo(() => {
-    if (netCashFilter.preset === "all" || (!netCashFilter.startDate && !netCashFilter.endDate)) {
-      return { netCash: summary.netProfit };
-    }
-    const start = netCashFilter.startDate;
-    const end = netCashFilter.endDate;
-
-    const filteredOrders = ordersProfit.filter((o) => {
-      const orderDate = o.createdAt.split("T")[0];
-      if (start && orderDate < start) return false;
-      if (end && orderDate > end) return false;
-      return true;
-    });
-    const filteredOrdersProfit = filteredOrders.reduce((sum, o) => sum + Number(o.orderProfit || 0), 0);
-
-    const filteredExpenses = expenses.filter((e) => {
-      if (e.type === "income" || e.category === "purchase_invoice" || e.isPurchaseInvoice) return false;
-      const expDate = e.date.split("T")[0];
-      if (start && expDate < start) return false;
-      if (end && expDate > end) return false;
-      return true;
-    });
-    const filteredExpensesTotal = filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-    return { netCash: filteredOrdersProfit - filteredExpensesTotal };
-  }, [netCashFilter, ordersProfit, expenses, summary.netProfit]);
+  }, [profitCardFilter, ordersProfit, expenses, transfers, summary.netProfit, summary.profitMargin]);
 
   const openEditExpenseModal = (expense: ExpenseItem) => {
     setEditingExpense(expense);
@@ -678,165 +545,14 @@ export default function FinancialsClient({
     });
   };
 
-  const handleCreateSettlement = () => {
-    if (!settlingWeek) return;
-    setErrorMsg(null);
-    startTransition(async () => {
-      try {
-        await createSettlementAction({
-          settlementNumber: settlingWeek.weekId,
-          startDate: settlingWeek.startSat.toISOString(),
-          endDate: settlingWeek.endFri.toISOString(),
-          totalSales: settlingWeek.totalSales,
-          totalCOGS: settlingWeek.totalCOGS,
-          totalExpenses: settlingWeek.totalExpenses,
-          netProfit: settlingWeek.netProfit,
-          cashTransferred: cashTransferred,
-          instapayTransferred: instapayTransferred,
-          walletTransferred: walletTransferred,
-          notes: settlementNotes,
-        });
-        setSettlingWeek(null);
-        setIsSettlementModalOpen(false);
-        setSettlementNotes("");
-      } catch (err: any) {
-        setErrorMsg(err.message || (isRtl ? "تعذر تنفيذ التسوية." : "Failed to process settlement."));
-      }
-    });
-  };
-
   const { lang, t, formatPrice, formatNumber } = useAdminI18n();
   const isRtl = lang === "ar";
 
-  // Calculate Saturday-to-Friday Weekly Periods
-  const weeklyPeriods: WeeklyPeriodData[] = (() => {
-    const now = new Date();
-    const currentWeekInfo = getSaturdayWeekRange(now);
-
-    let minDate = new Date(now);
-    ordersProfit.forEach((o) => {
-      const d = new Date(o.createdAt);
-      if (d < minDate) minDate = d;
-    });
-    expenses.forEach((e) => {
-      const d = new Date(e.date);
-      if (d < minDate) minDate = d;
-    });
-
-    const minWeekInfo = getSaturdayWeekRange(minDate);
-    const fourWeeksAgo = new Date(currentWeekInfo.startSat);
-    fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 21);
-
-    let startPoint = minWeekInfo.startSat;
-    if (startPoint.getTime() > fourWeeksAgo.getTime()) {
-      startPoint = fourWeeksAgo;
-    }
-
-    const weeksList: { startSat: Date; endFri: Date; weekId: string }[] = [];
-    let curr = new Date(startPoint);
-
-    while (curr.getTime() <= currentWeekInfo.startSat.getTime()) {
-      const info = getSaturdayWeekRange(curr);
-      weeksList.push(info);
-      curr = new Date(curr);
-      curr.setDate(curr.getDate() + 7);
-    }
-
-    weeksList.reverse(); // Newest first
-
-    return weeksList.map((w) => {
-      const wStart = w.startSat.getTime();
-      const wEnd = w.endFri.getTime();
-
-      const wOrders = ordersProfit.filter((o) => {
-        const t = new Date(o.createdAt).getTime();
-        return t >= wStart && t <= wEnd;
-      });
-
-      const wExpenses = expenses.filter((e) => {
-        const t = new Date(e.date).getTime();
-        return t >= wStart && t <= wEnd;
-      });
-
-      const totalSales = wOrders.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
-      const totalCOGS = wOrders.reduce((sum, o) => sum + o.itemsCost, 0);
-      const totalDiscounts = wOrders.reduce((sum, o) => sum + o.discountAmount, 0);
-      // Purchase invoices are displayed in the weekly expense list for
-      // visibility, but are treasury outflows only and must not affect the
-      // weekly profit or settlement totals.
-      const profitExpenses = wExpenses.filter(
-        (e) =>
-          (e.type || "expense") !== "income" &&
-          e.category !== "purchase_invoice" &&
-          !e.isPurchaseInvoice,
-      );
-      const totalExpenses = profitExpenses.reduce((sum, e) => sum + e.amount, 0);
-    // totalSales already includes the discount deduction.
-    const netProfit = totalSales - totalCOGS - totalExpenses;
-
-      const cashSales = wOrders
-        .filter((o) => o.paymentMethod === "cod" || o.paymentMethod === "cash")
-        .reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
-
-      const instapaySales = wOrders
-        .filter((o) => o.paymentMethod === "instapay" || o.paymentMethod === "card" || o.paymentMethod === "visa")
-        .reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
-
-      const walletSales = wOrders
-        .filter((o) => o.paymentMethod === "wallet" || o.paymentMethod === "vodafone_cash")
-        .reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
-
-      const dbSettlement = settlements.find((s) => {
-        if (s.settlementNumber !== w.weekId || s.status !== "completed") return false;
-        const sStart = new Date(s.startDate).getTime();
-        const sEnd = new Date(s.endDate).getTime();
-        return Math.abs(sStart - wStart) < 86400000 && Math.abs(sEnd - wEnd) < 86400000;
-      });
-
-      const isCurrentWeek = w.weekId === currentWeekInfo.weekId;
-      const isPastWeek = w.endFri.getTime() < now.getTime() && !isCurrentWeek;
-      const isLocked = Boolean(dbSettlement && dbSettlement.status === "completed");
-
-      return {
-        weekId: w.weekId,
-        startSat: w.startSat,
-        endFri: w.endFri,
-        isCurrentWeek,
-        isPastWeek,
-        isLocked,
-        dbSettlement,
-        totalSales,
-        totalCOGS,
-        totalDiscounts,
-        totalExpenses,
-        netProfit,
-        ordersCount: wOrders.length,
-        expensesCount: profitExpenses.length,
-        cashSales,
-        instapaySales,
-        walletSales,
-        orders: wOrders,
-        expenses: wExpenses,
-      };
-    });
-  })();
-
-  const currentWeekPeriod = weeklyPeriods.find((w) => w.isCurrentWeek) || weeklyPeriods[0];
-  const unclosedPastWeeks = weeklyPeriods.filter((w) => w.isPastWeek && !w.isLocked);
-  const closedWeeks = weeklyPeriods.filter((w) => w.isLocked);
-
-  const isEntryLocked = (expDate: string) => {
-    const d = new Date(expDate).getTime();
-    return closedWeeks.some((w) => {
-      const start = w.startSat.getTime();
-      const end = w.endFri.getTime();
-      return d >= start && d <= end;
-    });
-  };
-
-  const totalIncome = expenses
+  const totalManualIncome = expenses
     .filter((e) => e.type === "income")
     .reduce((sum, e) => sum + e.amount, 0);
+
+  const totalIncome = summary.totalSales + totalManualIncome;
 
   const totalPurchaseInvoices = expenses
     .filter((e) => e.category === "purchase_invoice" || e.isPurchaseInvoice)
@@ -850,33 +566,31 @@ export default function FinancialsClient({
   const netOperatingProfit = summary.totalSales - summary.totalCOGS - totalOperatingExpenses;
   const grossSalesBeforeDiscounts = summary.totalSales + summary.totalDiscounts;
 
-  // 1. Confirmed transfers from already closed weekly settlements
-  const totalClosedSettledTransfers = closedWeeks.reduce((sum, w) => {
-    if (w.dbSettlement) {
-      const tr = Number(w.dbSettlement.cashTransferred || 0) +
-                 Number(w.dbSettlement.instapayTransferred || 0) +
-                 Number(w.dbSettlement.walletTransferred || 0);
-      return sum + (tr > 0 ? tr : Number(w.dbSettlement.netProfit || 0));
-    }
-    return sum + (w.cashSales + w.instapaySales + w.walletSales);
-  }, 0);
+  // Live vault balance (all income including orders - operating expenses - purchase invoices)
+  const liveVaultBalance =
+    totalIncome - totalOperatingExpenses - totalPurchaseInvoices;
 
-  // 2. Sales collections from active/unclosed weeks (تحسب تلقائياً لحظياً دون الحاجة لتقفيل الأسبوع مسبقاً)
-  const unclosedWeeks = weeklyPeriods.filter((w) => !w.isLocked);
-  const unclosedWeeksSales = unclosedWeeks.reduce((sum, w) => sum + w.cashSales + w.instapaySales + w.walletSales, 0);
+  const ledgerTransactions = useMemo<ExpenseItem[]>(() => {
+    const orderEntries: ExpenseItem[] = ordersProfit.map((order) => ({
+      id: `order-${order.id}`,
+      type: "income",
+      title: isRtl ? `مبيعات طلب ${order.orderNumber}` : `Order ${order.orderNumber} Sales`,
+      amount: Number(order.totalPrice || 0),
+      category: "order_sales",
+      paymentAccount: "cash",
+      date: order.createdAt,
+      notes: order.customerName || null,
+      isOrderIncome: true,
+      orderId: order.id,
+    }));
 
-  // 3. Total projected sales collections (المغلقة + المتوقعة للأسبوع الجاري)
-  const totalSettlementSalesProjected = (closedWeeks.length > 0 || unclosedWeeks.length > 0)
-    ? (totalClosedSettledTransfers + unclosedWeeksSales)
-    : summary.totalSales;
-
-  // 4. Live real-time safe balance after week settlement (الرصيد الفعلي بالخزنة لحظياً بعد تقفيل الأسبوع لكن بدون ما تقفل الأسبوع)
-  // مبيعات التحصيل الفعلية + إجمالي الدخل الخارجي - المصروفات التشغيلية - فواتير الشراء والتوريد
-  const liveSafeBalanceAfterSettlement =
-    totalSettlementSalesProjected + totalIncome - totalOperatingExpenses - totalPurchaseInvoices;
+    return [...expenses, ...orderEntries].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+    );
+  }, [expenses, ordersProfit, isRtl]);
 
   // Filtered Expenses & Income Transactions
-  const filteredExpenses = expenses.filter((exp) => {
+  const filteredExpenses = ledgerTransactions.filter((exp) => {
     const expType = exp.type || "expense";
     const matchesType = typeFilter === "all" || expType === typeFilter;
     const matchesCategory = expenseCategoryFilter === "all" || exp.category === expenseCategoryFilter;
@@ -886,35 +600,12 @@ export default function FinancialsClient({
     return matchesType && matchesCategory && matchesSearch;
   });
 
-  // Order profitability for the selected date range. Allocate eligible
-  // operating expenses across all orders in that range by each order's share
-  // of sales. Purchase invoices and income are excluded from this allocation.
-  const profitabilitySales = ordersProfit.reduce((sum, order) => sum + Number(order.totalPrice || 0), 0);
-  const profitabilityExpenses = expenses
-    .filter((expense) =>
-      (expense.type || "expense") !== "income" &&
-      !expense.isPurchaseInvoice &&
-      expense.category !== "purchase_invoice",
-    )
-    .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
-  const filteredOrders = ordersProfit
-    .filter((ord) => {
-      return (
-        ord.orderNumber.toLowerCase().includes(orderSearch.toLowerCase()) ||
-        ord.customerName.toLowerCase().includes(orderSearch.toLowerCase())
-      );
-    })
-    .map((order) => {
-      const weeklyExpenseShare =
-        profitabilitySales > 0 ? (order.totalPrice / profitabilitySales) * profitabilityExpenses : 0;
-      const netOrderProfit = order.orderProfit - weeklyExpenseShare;
-
-      return {
-        ...order,
-        weeklyExpenseShare,
-        netOrderProfit,
-      };
-    });
+  const filteredOrders = ordersProfit.filter((ord) => {
+    return (
+      ord.orderNumber.toLowerCase().includes(orderSearch.toLowerCase()) ||
+      ord.customerName.toLowerCase().includes(orderSearch.toLowerCase())
+    );
+  });
 
   const exportDateLabel = activeDateFilter.preset === "all"
     ? (isRtl ? "كل الفترات" : "All periods")
@@ -924,12 +615,58 @@ export default function FinancialsClient({
     ? "all-periods"
     : `${activeDateFilter.startDate || "start"}-to-${activeDateFilter.endDate || "end"}`;
 
+  // 5 Handwritten Accounting Equations (Periodic Income Statement)
+  const accountingEquations = useMemo(() => {
+    const ordersInRange = allOrdersSummary.filter((o) => isDateInFilter(o.createdAt, activeDateFilter));
+    const delivered = ordersInRange.filter((o) => o.status === "delivered");
+    const returnedOrCancelled = ordersInRange.filter((o) => o.status === "returned" || o.status === "cancelled");
+
+    const deliveredSubtotal = delivered.reduce((s, o) => s + Number(o.subtotalPrice || 0), 0);
+    const salesReturns = returnedOrCancelled.reduce((s, o) => s + Number(o.subtotalPrice || 0), 0);
+    const grossSalesWithReturns = deliveredSubtotal + salesReturns;
+    const allowedDiscount = delivered.reduce((s, o) => s + Number(o.discountAmount || 0), 0);
+    const netSales = Math.max(0, grossSalesWithReturns - salesReturns - allowedDiscount);
+
+    const invoicesInRange = purchaseInvoicesSummary.filter((pi) => isDateInFilter(pi.invoiceDate, activeDateFilter));
+    const purchasesBase = invoicesInRange.reduce((s, pi) => s + Math.max(0, Number(pi.subtotal || 0) - Number(pi.discount || 0)), 0);
+    const purchasesShipping = invoicesInRange.reduce((s, pi) => s + Number(pi.shippingCost || 0), 0);
+    const purchaseReturns = expenses
+      .filter((e) => e.category === "supplier_refund")
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netPurchases = Math.max(0, purchasesBase + purchasesShipping - purchaseReturns);
+
+    const openingInventory = 0;
+    const endingInventory = inventoryStats.stockWholesaleValue;
+    const periodicCOGS = openingInventory + netPurchases - endingInventory;
+
+    const grossProfit = netSales - periodicCOGS;
+    const totalOpEx = expenses
+      .filter((e) => (e.type || "expense") !== "income" && !e.isPurchaseInvoice && e.category !== "purchase_invoice")
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netProfit = grossProfit - totalOpEx;
+
+    return {
+      grossSalesWithReturns,
+      salesReturns,
+      allowedDiscount,
+      netSales,
+      purchasesBase,
+      purchasesShipping,
+      purchaseReturns,
+      netPurchases,
+      openingInventory,
+      endingInventory,
+      periodicCOGS,
+      grossProfit,
+      totalOpEx,
+      netProfit,
+    };
+  }, [allOrdersSummary, purchaseInvoicesSummary, expenses, inventoryStats.stockWholesaleValue, activeDateFilter]);
+
   const exportTabTitles: Record<FinancialTab, string> = {
     overview: "Overview & Safes",
     pnl: "Profit & Loss",
-    cashflow: "Cash Flow",
     expenses: "Expenses & Income",
-    settlements: "Weekly Settlement",
     orders: "Order Profitability",
     forecasting: "Forecasting",
   };
@@ -974,7 +711,7 @@ export default function FinancialsClient({
           return [
             { "المؤشر": "إجمالي المبيعات", "القيمة": summary.totalSales },
             { "المؤشر": "إجمالي السيولة", "القيمة": paymentAccounts.totalLiquidity },
-            { "المؤشر": "الرصيد الفعلي بعد التسوية", "القيمة": liveSafeBalanceAfterSettlement },
+            { "المؤشر": "الرصيد الفعلي بالخزينة", "القيمة": liveVaultBalance },
             { "المؤشر": "صافي الربح", "القيمة": summary.netProfit },
             { "المؤشر": "الرصيد النقدي", "القيمة": paymentAccounts.cashOnHand },
             { "المؤشر": "إنستا باي / فيزا", "القيمة": paymentAccounts.instapayVisa },
@@ -987,7 +724,7 @@ export default function FinancialsClient({
         return [
           { "Metric": "Total Sales", "Value": summary.totalSales },
           { "Metric": "Total Liquidity", "Value": paymentAccounts.totalLiquidity },
-          { "Metric": "Settled Safe Balance", "Value": liveSafeBalanceAfterSettlement },
+          { "Metric": "Live Vault Balance", "Value": liveVaultBalance },
           { "Metric": "Net Profit", "Value": summary.netProfit },
           { "Metric": "Cash on Hand", "Value": paymentAccounts.cashOnHand },
           { "Metric": "InstaPay / Visa", "Value": paymentAccounts.instapayVisa },
@@ -1019,60 +756,6 @@ export default function FinancialsClient({
           { "Line": "Net Operating Income", "Amount": summary.netProfit },
         ];
 
-      case "cashflow":
-        if (rtl) {
-          return [
-            { "المؤشر": "النقدية الداخلة (المبيعات)", "المبلغ": cashInflowData.totalSales },
-            { "المؤشر": "النقدية الخارجة (تكلفة المبيعات + المصروفات)", "المبلغ": cashOutflowData.totalOutflow },
-            { "المؤشر": "صافي السيولة النقدية", "المبلغ": netCashData.netCash },
-            { "المؤشر": "مبيعات الكاش", "المبلغ": paymentAccounts.cashSales },
-            { "المؤشر": "مبيعات إنستا باي / فيزا", "المبلغ": paymentAccounts.instapaySales },
-            { "المؤشر": "مبيعات المحافظ الإلكترونية", "المبلغ": paymentAccounts.walletSales },
-            ...transfers.map((transfer) => ({
-              "المؤشر": `تحويل من ${ACCOUNT_LABELS_AR[transfer.fromAccount] || transfer.fromAccount} إلى ${ACCOUNT_LABELS_AR[transfer.toAccount] || transfer.toAccount}`,
-              "المبلغ": Number(transfer.amount || 0),
-              "الرسوم": Number(transfer.fee || 0),
-            })),
-          ];
-        }
-        return [
-          { "Metric": "Cash Inflow (Sales)", "Amount": cashInflowData.totalSales },
-          { "Metric": "Cash Outflow (COGS + Expenses)", "Amount": cashOutflowData.totalOutflow },
-          { "Metric": "Net Cash", "Amount": netCashData.netCash },
-          { "Metric": "Cash Sales", "Amount": paymentAccounts.cashSales },
-          { "Metric": "InstaPay / Visa Sales", "Amount": paymentAccounts.instapaySales },
-          { "Metric": "Wallet Sales", "Amount": paymentAccounts.walletSales },
-          ...transfers.map((transfer) => ({
-            "Metric": `Transfer ${ACCOUNT_LABELS[transfer.fromAccount] || transfer.fromAccount} → ${ACCOUNT_LABELS[transfer.toAccount] || transfer.toAccount}`,
-            "Amount": Number(transfer.amount || 0),
-            "Fee": Number(transfer.fee || 0),
-          })),
-        ];
-
-      case "settlements":
-        if (rtl) {
-          return weeklyPeriods.map((week) => ({
-            "الأسبوع": week.weekId,
-            "من": week.startSat.toLocaleDateString("ar-EG", { year: "numeric", month: "short", day: "numeric" }),
-            "إلى": week.endFri.toLocaleDateString("ar-EG", { year: "numeric", month: "short", day: "numeric" }),
-            "المبيعات": week.totalSales,
-            "تكلفة المنتجات": week.totalCOGS,
-            "المصروفات": week.totalExpenses,
-            "صافي الربح": week.netProfit,
-            "الحالة": week.isLocked ? "مغلقة ومكتملة" : "مفتوحة (جارية)",
-          }));
-        }
-        return weeklyPeriods.map((week) => ({
-          "Week": week.weekId,
-          "Start": week.startSat.toLocaleDateString("en-CA"),
-          "End": week.endFri.toLocaleDateString("en-CA"),
-          "Sales": week.totalSales,
-          "COGS": week.totalCOGS,
-          "Expenses": week.totalExpenses,
-          "Net Profit": week.netProfit,
-          "Status": week.isLocked ? "Settled" : "Open",
-        }));
-
       case "orders": {
         const orderStatusMapAr: Record<string, string> = {
           pending: "قيد الانتظار",
@@ -1100,11 +783,10 @@ export default function FinancialsClient({
             "العميل": order.customerName,
             "الحالة": orderStatusMapAr[order.status] || order.status,
             "طريقة الدفع": paymentMethodMapAr[order.paymentMethod] || order.paymentMethod,
-            "المبيعات": Number(order.totalPrice || 0),
-            "التكلفة": Number(order.itemsCost || 0),
+            "صافي مبيعات الأوردر (بعد الخصم والشحن)": Number(order.totalPrice || 0),
+            "جملة المنتج": Number(order.itemsCost || 0),
             "الخصم": Number(order.discountAmount || 0),
-            "الربح": Number(order.orderProfit || 0),
-            "صافي الربح": Number(order.netOrderProfit || 0),
+            "صافي الربح": Number(order.orderProfit || 0),
           }));
         }
         return filteredOrders.map((order) => ({
@@ -1113,11 +795,10 @@ export default function FinancialsClient({
           "Customer": order.customerName,
           "Status": order.status,
           "Payment Method": order.paymentMethod,
-          "Sales": Number(order.totalPrice || 0),
-          "COGS": Number(order.itemsCost || 0),
+          "Order Net Sales": Number(order.totalPrice || 0),
+          "Product Cost": Number(order.itemsCost || 0),
           "Discount": Number(order.discountAmount || 0),
-          "Profit": Number(order.orderProfit || 0),
-          "Net Profit / Order": Number(order.netOrderProfit || 0),
+          "Net Profit": Number(order.orderProfit || 0),
         }));
       }
 
@@ -1146,9 +827,7 @@ export default function FinancialsClient({
   const exportRowsByTab: Record<FinancialTab, Record<string, unknown>[]> = {
     overview: getExportRowsByTab("overview", isRtl),
     pnl: getExportRowsByTab("pnl", isRtl),
-    cashflow: getExportRowsByTab("cashflow", isRtl),
     expenses: getExportRowsByTab("expenses", isRtl),
-    settlements: getExportRowsByTab("settlements", isRtl),
     orders: getExportRowsByTab("orders", isRtl),
     forecasting: getExportRowsByTab("forecasting", isRtl),
   };
@@ -1302,9 +981,7 @@ export default function FinancialsClient({
     const pdfTabTitles: Record<FinancialTab, string> = {
       overview: isRtl ? "نظرة عامة والأرصدة" : exportTabTitles.overview,
       pnl: isRtl ? "قائمة الأرباح والخسائر" : exportTabTitles.pnl,
-      cashflow: isRtl ? "التدفق النقدي" : exportTabTitles.cashflow,
       expenses: isRtl ? "المصروفات والإيرادات" : exportTabTitles.expenses,
-      settlements: isRtl ? "التسويات الأسبوعية" : exportTabTitles.settlements,
       orders: isRtl ? "ربحية الطلبات" : exportTabTitles.orders,
       forecasting: isRtl ? "التوقعات وإعادة التوريد" : exportTabTitles.forecasting,
     };
@@ -1486,35 +1163,17 @@ export default function FinancialsClient({
         </button>)}
 
         <button
-          onClick={() => setActiveTab("cashflow")}
-          data-active={activeTab === "cashflow"}
-          className="admin-tab flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs font-bold"
-        >
-          <Activity className="h-4 w-4 text-[#D8B46A]" />
-          <span>{isRtl ? "التدفق النقدي" : "Cash Flow"}</span>
-        </button>
-
-        <button
           onClick={() => setActiveTab("expenses")}
           data-active={activeTab === "expenses"}
           className="admin-tab flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs font-bold"
         >
           <Receipt className="h-4 w-4 text-[#D8B46A]" />
           <span>{isRtl ? "المصروفات" : "Expenses"}</span>
-          {expenses.length > 0 && (
+          {ledgerTransactions.length > 0 && (
             <span className="rounded-full bg-[#D8B46A] px-1.5 py-0.2 text-[9px] font-black text-[#942E3A]">
-              {expenses.length}
+              {ledgerTransactions.length}
             </span>
           )}
-        </button>
-
-        <button
-          onClick={() => setActiveTab("settlements")}
-          data-active={activeTab === "settlements"}
-          className="admin-tab flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs font-bold"
-        >
-          <ShieldCheck className="h-4 w-4 text-[#D8B46A]" />
-          <span>{isRtl ? "التسوية الأسبوعية" : "Weekly Settlement"}</span>
         </button>
 
         <button
@@ -1540,201 +1199,353 @@ export default function FinancialsClient({
       {/* TAB 1: OVERVIEW & SAFES */}
       {activeTab === "overview" && (
         <div className="space-y-5">
-          {/* Top 3 Primary Safes Header & Quick Transfer Action */}
-          <div>
-            <div className="flex items-center justify-between mb-2.5">
-              <h2 className="font-playfair text-base font-extrabold text-[#942E3A]">
-                {isRtl ? "نظام الأرصدة والخزينة" : "Treasury System (The 3 Safes)"}
+          {/* Header + Quick Transfer */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-playfair text-lg sm:text-xl font-black text-[#942E3A]">
+                {isRtl ? "الملخص التنفيذي والخزينة" : "Executive Overview & Treasury"}
               </h2>
-              <button
-                onClick={() => setIsTransferOpen(true)}
-                className="flex items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-white px-3 py-1.5 text-xs font-bold text-[#942E3A] hover:bg-[#FFF9EB] transition shadow-xs"
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5 text-[#D8B46A]" />
-                <span>{isRtl ? "تحويل بين الحسابات" : "Transfer Between Accounts"}</span>
-              </button>
+              <p className="text-xs text-[#6B1F2A]/65">
+                {isRtl ? "نظرة شاملة على السيولة، المبيعات، المخزون، وقائمة الدخل." : "Complete snapshot of liquidity, sales, inventory, and income statement."}
+              </p>
+            </div>
+            <button
+              onClick={() => setIsTransferOpen(true)}
+              className="flex items-center gap-2 rounded-xl border border-[#942E3A]/20 bg-white px-4 py-2 text-xs font-bold text-[#942E3A] hover:bg-[#FFF9EB] hover:border-[#942E3A]/40 transition shadow-xs cursor-pointer"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5 text-[#D8B46A]" />
+              <span>{isRtl ? "تحويل بين الحسابات" : "Transfer Between Accounts"}</span>
+            </button>
+          </div>
+
+          {/* Tier 1: 4 Primary KPI Cards */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+            {/* 1. Liquidity / Safe */}
+            <div className="rounded-2xl bg-gradient-to-br from-[#7B6BB8] to-[#5D4E96] p-4 text-white shadow-md flex flex-col justify-between relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold tracking-wide opacity-90">
+                  {isRtl ? "رصيد الخزينة المتاح" : "Available Treasury"}
+                </span>
+                <div className="rounded-xl bg-white/15 p-2 text-[#D8B46A]">
+                  <Wallet className="h-4 w-4" />
+                </div>
+              </div>
+              <p className="mt-2 font-playfair text-2xl sm:text-3xl font-black text-[#D8B46A] tabular-nums">
+                {formatCurrency(paymentAccounts.totalLiquidity)}
+              </p>
+              <div className="mt-3 grid grid-cols-3 gap-1.5 border-t border-white/15 pt-2.5 text-center text-[10px]">
+                <div className="rounded-lg bg-white/10 px-1.5 py-1.5">
+                  <span className="block opacity-75 text-[9px]">{isRtl ? "كاش" : "Cash"}</span>
+                  <strong className="font-bold tabular-nums">{formatCurrency(paymentAccounts.cashOnHand)}</strong>
+                </div>
+                <div className="rounded-lg bg-white/10 px-1.5 py-1.5">
+                  <span className="block opacity-75 text-[9px]">{isRtl ? "إنستا باي" : "InstaPay"}</span>
+                  <strong className="font-bold tabular-nums">{formatCurrency(paymentAccounts.instapayVisa)}</strong>
+                </div>
+                <div className="rounded-lg bg-white/10 px-1.5 py-1.5">
+                  <span className="block opacity-75 text-[9px]">{isRtl ? "محافظ" : "Wallet"}</span>
+                  <strong className="font-bold tabular-nums">{formatCurrency(paymentAccounts.wallet)}</strong>
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {/* Safe 1: Sales Safe */}
-              <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 shadow-xs relative overflow-visible flex flex-col justify-between">
-                <div className="absolute top-0 left-0 h-1 w-full bg-[#942E3A]" />
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="rounded-lg bg-[#FFF9EB] p-2 text-[#942E3A] shrink-0">
-                      <ShoppingBag className="h-5 w-5" />
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#6B1F2A]/70">
-                      {isRtl ? "إيرادات المبيعات" : "Sales Treasury (Sales Revenue)"}
-                    </span>
-                  </div>
-
-                  <AdminDailyLogDatePicker
-                    currentPreset={salesCardFilter.preset}
-                    currentStartDate={salesCardFilter.startDate}
-                    currentEndDate={salesCardFilter.endDate}
-                    onChange={(preset, startDate, endDate) =>
-                      setSalesCardFilter({ preset, startDate, endDate })
-                    }
-                    buttonClassName="group flex items-center gap-1 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-2.5 py-1 text-[10px] font-bold text-[#942E3A] hover:bg-white hover:border-[#942E3A] transition cursor-pointer shadow-2xs shrink-0"
-                  />
-                </div>
-
-                <div className="mt-3">
-                  <p className="font-playfair text-2xl font-black text-[#942E3A]">
-                    {formatCurrency(salesCardData.totalSales)}
-                  </p>
-                  <p className="mt-1 text-[10px] text-[#6B1F2A]/65">
-                    {isRtl
-                      ? `إجمالي مبيعات ${salesCardData.deliveredOrdersCount} طلبات مكتملة`
-                      : `Total sales volume from ${salesCardData.deliveredOrdersCount} completed orders`}
-                  </p>
+            {/* 2. Net Sales */}
+            <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 shadow-xs flex flex-col justify-between relative overflow-hidden">
+              <div className="absolute top-0 right-0 left-0 h-1 bg-[#942E3A]" />
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] font-bold text-[#6B1F2A]/75">
+                  {isRtl ? "صافي المبيعات" : "Net Sales"}
+                </span>
+                <div className="rounded-xl bg-[#FFF9EB] p-2 text-[#942E3A]">
+                  <ShoppingBag className="h-4 w-4" />
                 </div>
               </div>
+              <p className="mt-2 font-playfair text-2xl sm:text-3xl font-black text-[#942E3A] tabular-nums">
+                {formatCurrency(accountingEquations.netSales)}
+              </p>
+              <div className="mt-3 flex items-center justify-between border-t border-[#942E3A]/10 pt-2.5 text-[10px] text-[#6B1F2A]/70">
+                <span>
+                  {isRtl ? `${summary.deliveredOrdersCount} طلب مسلّم` : `${summary.deliveredOrdersCount} delivered`}
+                </span>
+                <span className="rounded-full bg-[#FFF9EB] px-2 py-0.5 font-bold text-[#942E3A] tabular-nums">
+                  {isRtl ? `المتوسط ${formatCurrency(summary.avgOrderValue)}` : `AOV ${formatCurrency(summary.avgOrderValue)}`}
+                </span>
+              </div>
+            </div>
 
-              {/* Safe 2: Net Profit Safe */}
-              <div className="rounded-2xl border border-[#D8B46A]/40 bg-[#FFFDF5] p-4 shadow-xs relative overflow-visible flex flex-col justify-between">
-                <div className="absolute top-0 left-0 h-1 w-full bg-[#D8B46A]" />
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="rounded-lg bg-[#D8B46A]/20 p-2 text-[#942E3A] shrink-0">
-                      <TrendingUp className="h-5 w-5" />
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#6B1F2A]/70">
-                      {isRtl ? "صافي الربح" : "Net Profit Treasury (Net Profit)"}
-                    </span>
-                  </div>
-
-                  <AdminDailyLogDatePicker
-                    currentPreset={profitCardFilter.preset}
-                    currentStartDate={profitCardFilter.startDate}
-                    currentEndDate={profitCardFilter.endDate}
-                    onChange={(preset, startDate, endDate) =>
-                      setProfitCardFilter({ preset, startDate, endDate })
-                    }
-                    buttonClassName="group flex items-center gap-1 rounded-xl border border-[#D8B46A]/40 bg-[#FFF9EB] px-2.5 py-1 text-[10px] font-bold text-[#942E3A] hover:bg-white hover:border-[#D8B46A] transition cursor-pointer shadow-2xs shrink-0"
-                  />
-                </div>
-
-                <div className="mt-3">
-                  <p className="font-playfair text-2xl font-black text-[#942E3A]">
-                    {formatCurrency(profitCardData.netProfit)}
-                  </p>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-[#6B1F2A]/70">
-                    <span>
-                      {isRtl ? "هامش الربح: " : "Profit Margin: "}
-                      <strong className="text-[#942E3A]">{profitCardData.profitMargin}%</strong>
-                    </span>
-                    <span>{isRtl ? "بعد الخصومات والمصروفات" : "After discounts & expenses"}</span>
-                  </div>
+            {/* 3. Gross Profit */}
+            <div className="rounded-2xl border border-[#D8B46A]/45 bg-[#FFFDF5] p-4 shadow-xs flex flex-col justify-between relative overflow-hidden">
+              <div className="absolute top-0 right-0 left-0 h-1 bg-[#D8B46A]" />
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] font-bold text-[#6B1F2A]/75">
+                  {isRtl ? "مجمل الربح" : "Gross Profit"}
+                </span>
+                <div className="rounded-xl bg-[#D8B46A]/20 p-2 text-[#942E3A]">
+                  <TrendingUp className="h-4 w-4" />
                 </div>
               </div>
+              <p className={`mt-2 font-playfair text-2xl sm:text-3xl font-black tabular-nums ${summary.grossProfit >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                {formatCurrency(summary.grossProfit)}
+              </p>
+              <div className="mt-3 flex items-center justify-between border-t border-[#D8B46A]/25 pt-2.5 text-[10px] text-[#6B1F2A]/70">
+                <span>
+                  {isRtl ? `تكلفة المبيعات ${formatCurrency(summary.totalCOGS)}` : `COGS ${formatCurrency(summary.totalCOGS)}`}
+                </span>
+                <span className="rounded-full bg-emerald-100/80 px-2 py-0.5 font-extrabold text-emerald-800 tabular-nums">
+                  {summary.grossMarginPct}%
+                </span>
+              </div>
+            </div>
 
-              {/* Safe 3: Total Liquidity Safe */}
-              <div className="rounded-2xl border border-[#942E3A]/20 bg-[#942E3A] p-4 text-[#FFF9EB] shadow-xs relative overflow-hidden">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider opacity-80">
-                    {isRtl ? "إجمالي السيولة المتاحة" : "Total Liquidity Treasury (Total Capital)"}
+            {/* 4. Net Profit */}
+            <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 shadow-xs flex flex-col justify-between relative overflow-hidden">
+              <div className={`absolute top-0 right-0 left-0 h-1 ${summary.netProfit >= 0 ? "bg-emerald-600" : "bg-rose-600"}`} />
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] font-bold text-[#6B1F2A]/75">
+                  {isRtl ? "صافي الربح النهائي" : "Net Profit"}
+                </span>
+                <div className={`rounded-xl p-2 ${summary.netProfit >= 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
+                  <DollarSign className="h-4 w-4" />
+                </div>
+              </div>
+              <p className={`mt-2 font-playfair text-2xl sm:text-3xl font-black tabular-nums ${summary.netProfit >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                {formatCurrency(summary.netProfit)}
+              </p>
+              <div className="mt-3 flex items-center justify-between border-t border-[#942E3A]/10 pt-2.5 text-[10px] text-[#6B1F2A]/70">
+                <span>
+                  {isRtl ? `المصروفات ${formatCurrency(accountingEquations.totalOpEx)}` : `Expenses ${formatCurrency(accountingEquations.totalOpEx)}`}
+                </span>
+                <span className={`rounded-full px-2 py-0.5 font-extrabold tabular-nums ${summary.netProfit >= 0 ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>
+                  {summary.profitMargin}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Tier 2: Main 2-Column Executive Grid */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+            {/* Column 1 (7 cols): Step-by-Step Accounting Income Statement */}
+            <div className="lg:col-span-7 rounded-2xl border border-[#942E3A]/15 bg-white shadow-xs overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[#942E3A]/10 bg-[#FFF9EB]/70 px-4 py-3.5 sm:px-5">
+                <div className="flex items-center gap-2">
+                  <Calculator className="h-4 w-4 text-[#D8B46A]" />
+                  <h3 className="font-playfair text-sm sm:text-base font-extrabold text-[#942E3A]">
+                    {isRtl ? "قائمة الدخل والمعادلات المحاسبية" : "Income Statement & Accounting Equations"}
+                  </h3>
+                </div>
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-[#942E3A] border border-[#D8B46A]/40">
+                  {isRtl ? "5 معادلات أساسية" : "5 Core Equations"}
+                </span>
+              </div>
+
+              <div className="divide-y divide-[#942E3A]/10 text-xs">
+                {/* 1. Net Sales */}
+                <div className="p-4 sm:px-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#942E3A] text-[10px] font-black text-white">1</span>
+                      <span className="font-extrabold text-[#942E3A] text-[13px]">{isRtl ? "صافي المبيعات" : "Net Sales"}</span>
+                    </div>
+                    <strong className="font-playfair text-sm font-black text-[#942E3A] tabular-nums">{formatCurrency(accountingEquations.netSales)}</strong>
+                  </div>
+                  <div className="space-y-1 text-[11px] ps-7">
+                    <div className="flex justify-between text-[#6B1F2A]/80">
+                      <span>{isRtl ? "المبيعات (شامل المرتجع والملغي)" : "Gross Sales (incl. returns/cancelled)"}</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(accountingEquations.grossSalesWithReturns)}</span>
+                    </div>
+                    <div className="flex justify-between text-rose-700">
+                      <span>{isRtl ? "(-) مردودات المبيعات (المرتجع أو الملغي)" : "(-) Returns & Cancelled"}</span>
+                      <span className="font-semibold tabular-nums">-{formatCurrency(accountingEquations.salesReturns)}</span>
+                    </div>
+                    <div className="flex justify-between text-rose-700">
+                      <span>{isRtl ? "(-) الخصم المسموح به للعميل" : "(-) Allowed Discounts"}</span>
+                      <span className="font-semibold tabular-nums">-{formatCurrency(accountingEquations.allowedDiscount)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Net Purchases */}
+                <div className="p-4 sm:px-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#942E3A] text-[10px] font-black text-white">2</span>
+                      <span className="font-extrabold text-[#942E3A] text-[13px]">{isRtl ? "صافي المشتريات" : "Net Purchases"}</span>
+                    </div>
+                    <strong className="font-playfair text-sm font-black text-[#942E3A] tabular-nums">{formatCurrency(accountingEquations.netPurchases)}</strong>
+                  </div>
+                  <div className="space-y-1 text-[11px] ps-7">
+                    <div className="flex justify-between text-[#6B1F2A]/80">
+                      <span>{isRtl ? "المشتريات (فواتير التوريد)" : "Purchases (Invoices)"}</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(accountingEquations.purchasesBase)}</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-700">
+                      <span>{isRtl ? "(+) مصروفات المشتريات (الشحن)" : "(+) Purchase Shipping"}</span>
+                      <span className="font-semibold tabular-nums">+{formatCurrency(accountingEquations.purchasesShipping)}</span>
+                    </div>
+                    <div className="flex justify-between text-rose-700">
+                      <span>{isRtl ? "(-) مرتجع الفواتير" : "(-) Purchase Returns"}</span>
+                      <span className="font-semibold tabular-nums">-{formatCurrency(accountingEquations.purchaseReturns)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. COGS */}
+                <div className="p-4 sm:px-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#942E3A] text-[10px] font-black text-white">3</span>
+                      <span className="font-extrabold text-[#942E3A] text-[13px]">{isRtl ? "تكلفة المبيعات (الفعلية)" : "Cost of Sales (Actual COGS)"}</span>
+                    </div>
+                    <strong className="font-playfair text-sm font-black text-[#942E3A] tabular-nums">{formatCurrency(summary.totalCOGS)}</strong>
+                  </div>
+                  <div className="space-y-1 text-[11px] ps-7">
+                    <div className="flex justify-between text-[#6B1F2A]/80">
+                      <span>{isRtl ? "جملة المنتجات المباعة في الطلبات المسلمة" : "Wholesale cost of delivered orders"}</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(summary.totalCOGS)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Gross Profit */}
+                <div className="flex items-center justify-between bg-[#FFF9EB]/60 p-4 sm:px-5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#D8B46A] text-[10px] font-black text-[#942E3A]">4</span>
+                    <div>
+                      <span className="font-extrabold text-[#942E3A] text-[13px] block">{isRtl ? "مجمل الربح" : "Gross Profit"}</span>
+                      <span className="text-[10px] text-[#6B1F2A]/65">{isRtl ? "صافي المبيعات − تكلفة المبيعات الفعلية" : "Net Sales − Actual COGS"}</span>
+                    </div>
+                  </div>
+                  <strong className={`font-playfair text-base font-black tabular-nums ${summary.grossProfit >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                    {formatCurrency(summary.grossProfit)}
+                  </strong>
+                </div>
+
+                {/* 5. Net Profit */}
+                <div className="flex items-center justify-between bg-gradient-to-l from-[#FFF9EB] to-[#FFFDF5] p-4 sm:px-5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-700 text-[10px] font-black text-white">5</span>
+                    <div>
+                      <span className="text-[#942E3A] text-sm font-black block">{isRtl ? "صافي الربح النهائي" : "Net Profit"}</span>
+                      <span className="text-[10px] text-[#6B1F2A]/70">
+                        {isRtl
+                          ? `مجمل الربح − إجمالي المصروفات (${formatCurrency(accountingEquations.totalOpEx)})`
+                          : `Gross Profit − Operating Expenses (${formatCurrency(accountingEquations.totalOpEx)})`}
+                      </span>
+                    </div>
+                  </div>
+                  <strong className={`font-playfair text-lg font-black tabular-nums ${summary.netProfit >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                    {formatCurrency(summary.netProfit)}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Column 2 (5 cols): Inventory Valuation + Order Averages + Expense Breakdown */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* Inventory Valuation Card */}
+              <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
+                <div className="flex items-center justify-between border-b border-[#942E3A]/10 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Package className="h-4 w-4 text-[#D8B46A]" />
+                    <h3 className="font-playfair text-sm font-extrabold text-[#942E3A]">
+                      {isRtl ? "تقييم المخزون الحالي" : "Current Inventory Valuation"}
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-[#FFF9EB] px-2.5 py-0.5 text-[10px] font-bold text-[#942E3A] border border-[#D8B46A]/35 tabular-nums">
+                    {formatNumber(inventoryStats.totalItemsInStock)} {isRtl ? "قطعة" : "units"}
                   </span>
-                  <div className="rounded-lg bg-white/10 p-2 text-[#D8B46A]">
-                    <Wallet className="h-5 w-5" />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="rounded-xl bg-[#FFF9EB]/55 p-3 border border-[#942E3A]/10">
+                    <span className="text-[10px] font-bold text-[#6B1F2A]/65 block">{isRtl ? "تكلفة الشراء (الجملة)" : "Wholesale Cost"}</span>
+                    <strong className="mt-1 block font-playfair text-base font-black text-[#942E3A] tabular-nums">
+                      {formatCurrency(inventoryStats.stockWholesaleValue)}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl bg-[#FFF9EB]/55 p-3 border border-[#942E3A]/10">
+                    <span className="text-[10px] font-bold text-[#6B1F2A]/65 block">{isRtl ? "قيمة البيع المتوقعة" : "Retail Value"}</span>
+                    <strong className="mt-1 block font-playfair text-base font-black text-[#942E3A] tabular-nums">
+                      {formatCurrency(inventoryStats.stockRetailValue)}
+                    </strong>
                   </div>
                 </div>
-                <p className="mt-2 font-playfair text-2xl font-black text-[#D8B46A]">
-                  {formatCurrency(paymentAccounts.totalLiquidity + totalIncome - totalPurchaseInvoices)}
-                </p>
 
-                {/* Sub-accounts breakdown inside Total Safe */}
-                <div className="mt-3 grid grid-cols-3 gap-1.5 border-t border-white/15 pt-2.5 text-center text-[10px]">
-                  <div className="rounded-lg bg-white/10 p-1.5">
-                    <span className="block opacity-75 text-[9px]">{isRtl ? "النقدية المتاحة" : "Cash on Hand"}</span>
-                    <strong className="text-[#FFF9EB] font-bold">{formatCurrency(paymentAccounts.cashOnHand)}</strong>
+                <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5 text-xs">
+                  <span className="font-bold text-emerald-900">{isRtl ? "الربح المتوقع من بيع المخزون" : "Projected Profit on Stock"}</span>
+                  <strong className="font-playfair text-base font-black text-emerald-700 tabular-nums">
+                    +{formatCurrency(inventoryStats.projectedProfit)}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Order Performance Metrics */}
+              <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center gap-2 border-b border-[#942E3A]/10 pb-2.5">
+                  <BarChart3 className="h-4 w-4 text-[#D8B46A]" />
+                  <h3 className="font-playfair text-sm font-extrabold text-[#942E3A]">
+                    {isRtl ? "مؤشرات أداء الطلبات" : "Order Performance Metrics"}
+                  </h3>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="rounded-xl border border-[#942E3A]/10 p-3">
+                    <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "متوسط قيمة الطلب" : "Avg Order Value"}</span>
+                    <strong className="mt-1 block font-playfair text-base font-black text-[#942E3A] tabular-nums">
+                      {formatCurrency(summary.avgOrderValue)}
+                    </strong>
                   </div>
-                  <div className="rounded-lg bg-white/10 p-1.5">
-                    <span className="block opacity-75 text-[9px]">InstaPay / Visa</span>
-                    <strong className="text-[#FFF9EB] font-bold">{formatCurrency(paymentAccounts.instapayVisa)}</strong>
-                  </div>
-                  <div className="rounded-lg bg-white/10 p-1.5">
-                    <span className="block opacity-75 text-[9px]">{isRtl ? "المحافظ الإلكترونية" : "E-Wallets"}</span>
-                    <strong className="text-[#FFF9EB] font-bold">{formatCurrency(paymentAccounts.wallet)}</strong>
+                  <div className="rounded-xl border border-[#942E3A]/10 p-3">
+                    <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "متوسط ربح الطلب" : "Avg Profit / Order"}</span>
+                    <strong className="mt-1 block font-playfair text-base font-black text-emerald-700 tabular-nums">
+                      {formatCurrency(summary.avgProfitPerOrder)}
+                    </strong>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* Health Indicators Grid */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div className="rounded-xl border border-[#942E3A]/10 bg-white p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "متوسط قيمة الطلب (AOV)" : "Avg Order Value (AOV)"}</span>
-              <p className="mt-1 font-playfair text-base sm:text-xl font-black text-[#942E3A]">
-                {formatCurrency(summary.avgOrderValue)}
-              </p>
-            </div>
+              {/* Operating Expenses Breakdown */}
+              <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-[#942E3A]/10 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <PieChart className="h-4 w-4 text-[#D8B46A]" />
+                    <h3 className="font-playfair text-sm font-extrabold text-[#942E3A]">
+                      {isRtl ? "توزيع المصروفات التشغيلية" : "Operating Expenses Breakdown"}
+                    </h3>
+                  </div>
+                  <strong className="text-xs font-black text-rose-700 tabular-nums">
+                    {formatCurrency(accountingEquations.totalOpEx)}
+                  </strong>
+                </div>
 
-            <div className="rounded-xl border border-[#942E3A]/10 bg-white p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "متوسط ربح الطلب" : "Avg Profit Per Order"}</span>
-              <p className="mt-1 font-playfair text-base sm:text-xl font-black text-[#942E3A]">
-                {formatCurrency(summary.avgProfitPerOrder)}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#942E3A]/10 bg-white p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "هامش إجمالي الربح %" : "Gross Profit Margin %"}</span>
-              <p className="mt-1 font-playfair text-base sm:text-xl font-black text-[#942E3A]">
-                {summary.grossMarginPct}%
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#942E3A]/10 bg-white p-3 shadow-xs">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "نسبة تكلفة البضاعة المباعة %" : "COGS Ratio %"}</span>
-              <p className="mt-1 font-playfair text-base sm:text-xl font-black text-[#942E3A]">
-                {summary.totalSales > 0 ? Math.round((summary.totalCOGS / summary.totalSales) * 100) : 0}%
-              </p>
-            </div>
-          </div>
-
-          {/* Current Inventory Valuation Card */}
-          <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 sm:p-5 shadow-xs">
-            <div className="flex items-center justify-between border-b border-[#942E3A]/10 pb-3">
-              <div className="flex items-center gap-2">
-                <Package className="h-5 w-5 text-[#D8B46A]" />
-                <h3 className="font-playfair text-base font-bold text-[#942E3A]">
-                  Current Inventory Valuation & Projected Profits
-                </h3>
-              </div>
-              <span className="rounded-full bg-[#FFF9EB] px-3 py-1 text-[11px] font-bold text-[#942E3A] border border-[#D8B46A]/30">
-                {inventoryStats.totalItemsInStock} items in stock
-              </span>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/50 p-3">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "إجمالي وحدات المخزون" : "Total Stock Units"}</span>
-                <p className="mt-1 font-playfair text-lg font-black text-[#942E3A]">
-                  {inventoryStats.totalItemsInStock} <span className="text-xs font-normal">{isRtl ? "وحدة" : "units"}</span>
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/50 p-3">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "تكلفة المخزون بسعر الشراء" : "Stock Wholesale Cost (COGS)"}</span>
-                <p className="mt-1 font-playfair text-lg font-black text-[#942E3A]">
-                  {formatCurrency(inventoryStats.stockWholesaleValue)}
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/50 p-3">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "قيمة البيع المتوقعة" : "Projected Sales Value (Retail)"}</span>
-                <p className="mt-1 font-playfair text-lg font-black text-[#942E3A]">
-                  {formatCurrency(inventoryStats.stockRetailValue)}
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-[#D8B46A]/40 bg-[#FFFDF5] p-3">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "الربح المتوقع من البيع" : "Projected Profit on Sale"}</span>
-                <p className="mt-1 font-playfair text-lg font-black text-[#942E3A]">
-                  {formatCurrency(inventoryStats.projectedProfit)}
-                </p>
+                {Object.keys(expensesByCategory).length === 0 ? (
+                  <p className="py-4 text-center text-xs text-[#6B1F2A]/50">
+                    {isRtl ? "لا توجد مصروفات تشغيلية في الفترة المحددة." : "No operating expenses in this period."}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    {Object.entries(expensesByCategory)
+                      .sort(([, a], [, b]) => b - a)
+                      .map(([catKey, catAmt]) => {
+                        const pct = accountingEquations.totalOpEx > 0 ? Math.round((catAmt / accountingEquations.totalOpEx) * 100) : 0;
+                        return (
+                          <div key={catKey} className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-bold text-[#6B1F2A]">{getCategoryLabel(catKey, isRtl)}</span>
+                              <span className="font-bold text-[#942E3A] tabular-nums">
+                                {formatCurrency(catAmt)} <span className="text-[10px] text-[#6B1F2A]/55">({pct}%)</span>
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#FFF9EB]">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-l from-[#942E3A] to-[#D8B46A]"
+                                style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1743,7 +1554,7 @@ export default function FinancialsClient({
           {transfers.length > 0 && (
             <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs">
               <h3 className="font-playfair text-sm font-bold text-[#942E3A] mb-3">
-                Recent Account Transfers Log
+                {isRtl ? "سجل التحويلات بين الحسابات" : "Recent Account Transfers Log"}
               </h3>
               <div className="space-y-2 text-xs">
                 {transfers.slice(0, 5).map((tr) => (
@@ -1754,8 +1565,8 @@ export default function FinancialsClient({
                       </span>
                       {tr.notes && <span className="block text-[10px] text-[#6B1F2A]/60">{tr.notes}</span>}
                     </div>
-                    <div className="text-right">
-                      <strong className="text-[#942E3A] font-black">{formatCurrency(tr.amount)}</strong>
+                    <div className="text-end">
+                      <strong className="text-[#942E3A] font-black tabular-nums">{formatCurrency(tr.amount)}</strong>
                       <span className="block text-[9px] text-[#6B1F2A]/50">
                         {new Date(tr.date).toLocaleDateString(isRtl ? "ar-EG" : "en-US", { month: "short", day: "numeric" })}
                       </span>
@@ -1864,132 +1675,6 @@ export default function FinancialsClient({
         </div>
       )}
 
-      {/* TAB 3: CASH FLOW */}
-      {activeTab === "cashflow" && (
-        <div className="space-y-4">
-          <div>
-            <h2 className="font-playfair text-lg font-bold text-[#942E3A]">{isRtl ? "التدفق النقدي والسيولة المتاحة" : "Cash Flow & Liquidity Streams"}</h2>
-            <p className="text-xs text-[#6B1F2A]/70">{isRtl ? "تحليل التدفقات النقدية من المبيعات مقابل المصروفات." : "Analysis of cash inflows from sales vs outflow from expenses."}</p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {/* Cash Inflow Card */}
-            <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs relative overflow-visible flex flex-col justify-between">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block uppercase truncate">
-                  {isRtl ? "النقدية الداخلة (المبيعات)" : "Cash Inflow (Sales)"}
-                </span>
-                <AdminDailyLogDatePicker
-                  currentPreset={cashInflowFilter.preset}
-                  currentStartDate={cashInflowFilter.startDate}
-                  currentEndDate={cashInflowFilter.endDate}
-                  onChange={(preset, startDate, endDate) =>
-                    setCashInflowFilter({ preset, startDate, endDate })
-                  }
-                  buttonClassName="group flex items-center gap-1 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-2 py-1 text-[10px] font-bold text-[#942E3A] hover:bg-white hover:border-[#942E3A] transition cursor-pointer shadow-2xs shrink-0"
-                />
-              </div>
-              <div className="mt-3">
-                <p className="font-playfair text-2xl font-black text-[#942E3A]">
-                  {formatCurrency(cashInflowData.totalSales)}
-                </p>
-                <p className="mt-1 text-[10px] text-[#6B1F2A]/60">
-                  {isRtl ? "من طلبات العملاء المكتملة" : "From completed client orders"}
-                </p>
-              </div>
-            </div>
-
-            {/* Cash Outflow Card */}
-            <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs relative overflow-visible flex flex-col justify-between">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block uppercase truncate">
-                  {isRtl ? "النقدية الخارجة (تكلفة المبيعات والمصروفات)" : "Cash Outflow (COGS + Expenses)"}
-                </span>
-                <AdminDailyLogDatePicker
-                  currentPreset={cashOutflowFilter.preset}
-                  currentStartDate={cashOutflowFilter.startDate}
-                  currentEndDate={cashOutflowFilter.endDate}
-                  onChange={(preset, startDate, endDate) =>
-                    setCashOutflowFilter({ preset, startDate, endDate })
-                  }
-                  buttonClassName="group flex items-center gap-1 rounded-xl border border-red-200 bg-red-50/50 px-2 py-1 text-[10px] font-bold text-red-700 hover:bg-white hover:border-red-300 transition cursor-pointer shadow-2xs shrink-0"
-                />
-              </div>
-              <div className="mt-3">
-                <p className="font-playfair text-2xl font-black text-red-600">
-                  {formatCurrency(cashOutflowData.totalOutflow)}
-                </p>
-                <p className="mt-1 text-[10px] text-[#6B1F2A]/60">
-                  {isRtl ? "تكلفة المبيعات + مصروفات التشغيل" : "Product cost + operational expenses"}
-                </p>
-              </div>
-            </div>
-
-            {/* Net Cash Position Card */}
-            <div className="rounded-2xl border border-[#D8B46A]/40 bg-[#FFFDF5] p-4 shadow-xs relative overflow-visible flex flex-col justify-between">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[10px] font-bold text-[#6B1F2A]/60 block uppercase truncate">
-                  {isRtl ? "صافي الرصيد النقدي" : "Net Cash Position"}
-                </span>
-                <AdminDailyLogDatePicker
-                  currentPreset={netCashFilter.preset}
-                  currentStartDate={netCashFilter.startDate}
-                  currentEndDate={netCashFilter.endDate}
-                  onChange={(preset, startDate, endDate) =>
-                    setNetCashFilter({ preset, startDate, endDate })
-                  }
-                  buttonClassName="group flex items-center gap-1 rounded-xl border border-[#D8B46A]/40 bg-[#FFF9EB] px-2 py-1 text-[10px] font-bold text-[#942E3A] hover:bg-white hover:border-[#D8B46A] transition cursor-pointer shadow-2xs shrink-0"
-                />
-              </div>
-              <div className="mt-3">
-                <p className="font-playfair text-2xl font-black text-[#942E3A]">
-                  {formatCurrency(netCashData.netCash)}
-                </p>
-                <p className="mt-1 text-[10px] text-[#6B1F2A]/60">
-                  {isRtl ? "صافي النقد الموجود في خزينة المتجر" : "Net cash retained in store treasury"}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Payment Methods Share */}
-          <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs">
-            <h3 className="font-playfair text-sm font-bold text-[#942E3A] mb-3">{isRtl ? "نسبة قنوات الدفع" : "Payment Channels Share"}</h3>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/40 p-3">
-                <span className="font-bold text-[#942E3A] block">{isRtl ? "الدفع عند الاستلام (COD)" : "Cash on Delivery (COD)"}</span>
-                <strong className="font-playfair text-lg font-black text-[#942E3A] block mt-1">
-                  {formatCurrency(paymentAccounts.cashSales)}
-                </strong>
-                <span className="text-[10px] text-[#6B1F2A]/60">
-                  {summary.totalSales > 0 ? ((paymentAccounts.cashSales / summary.totalSales) * 100).toFixed(1) : 0}% {isRtl ? "من إجمالي المبيعات" : "of total sales"}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/40 p-3">
-                <span className="font-bold text-[#942E3A] block">InstaPay / Visa</span>
-                <strong className="font-playfair text-lg font-black text-[#942E3A] block mt-1">
-                  {formatCurrency(paymentAccounts.instapaySales)}
-                </strong>
-                <span className="text-[10px] text-[#6B1F2A]/60">
-                  {summary.totalSales > 0 ? ((paymentAccounts.instapaySales / summary.totalSales) * 100).toFixed(1) : 0}% {isRtl ? "من إجمالي المبيعات" : "of total sales"}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/40 p-3">
-                <span className="font-bold text-[#942E3A] block">{isRtl ? "المحافظ الإلكترونية (Vodafone Cash)" : "E-Wallets (Vodafone Cash)"}</span>
-                <strong className="font-playfair text-lg font-black text-[#942E3A] block mt-1">
-                  {formatCurrency(paymentAccounts.walletSales)}
-                </strong>
-                <span className="text-[10px] text-[#6B1F2A]/60">
-                  {summary.totalSales > 0 ? ((paymentAccounts.walletSales / summary.totalSales) * 100).toFixed(1) : 0}% {isRtl ? "من إجمالي المبيعات" : "of total sales"}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* TAB 4: EXPENSES & INCOME (FINANCIAL TRANSACTIONS) */}
       {activeTab === "expenses" && (
         <div className="space-y-4">
@@ -2005,8 +1690,8 @@ export default function FinancialsClient({
               </h2>
               <p className="text-xs text-[#6B1F2A]/70">
                 {isRtl
-                  ? "تسجيل ومتابعة مصروفات التشغيل والإيرادات، مع حماية المعاملات التي تم إقفالها."
-                  : "Record & track operating expenses and income entries with settled-week lock protection."}
+                  ? "تسجيل ومتابعة مصروفات التشغيل والإيرادات وفواتير الشراء."
+                  : "Record and track operating expenses, income, and purchase invoices."}
               </p>
             </div>
             <button
@@ -2018,98 +1703,58 @@ export default function FinancialsClient({
             </button>
           </div>
 
-          {/* Treasury KPI Summary Cards */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
-            <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-[#6B1F2A]/60 block truncate">
-                {isRtl ? "إيرادات الطلبات" : "Sales Treasury (Orders)"}
+          {/* Transactions Tab KPI Summary Cards (Only metrics belonging to this tab) */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs">
+              <span className="text-[11px] font-bold text-[#6B1F2A]/70 block truncate">
+                {isRtl ? "إيرادات الطلبات" : "Orders Revenue"}
               </span>
-              <strong className="font-playfair text-base font-black text-[#942E3A] block mt-1">
+              <strong className="font-playfair text-xl font-black text-[#942E3A] block mt-1 tabular-nums">
                 {formatCurrency(summary.totalSales)}
               </strong>
-              <span className="text-[9px] text-[#6B1F2A]/50 block mt-0.5">{isRtl ? "مبيعات الطلبيات فقط" : "Orders revenue"}</span>
+              <span className="text-[10px] text-[#6B1F2A]/60 block mt-0.5">{isRtl ? "مبيعات الطلبات المسلمة" : "Delivered orders sales"}</span>
             </div>
 
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-emerald-800 block truncate">
-                {isRtl ? "إجمالي الدخل والإيرادات" : "Total Income / Capital"}
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-xs">
+              <span className="text-[11px] font-bold text-emerald-800 block truncate">
+                {isRtl ? "إجمالي الدخل والإيرادات" : "Total Income / Inflow"}
               </span>
-              <strong className="font-playfair text-base font-black text-emerald-700 block mt-1">
+              <strong className="font-playfair text-xl font-black text-emerald-700 block mt-1 tabular-nums">
                 +{formatCurrency(totalIncome)}
               </strong>
-              <span className="text-[9px] text-emerald-600 block mt-0.5">{isRtl ? "إيرادات إضافية وتحويلات" : "External income"}</span>
+              <span className="text-[10px] text-emerald-600 block mt-0.5">{isRtl ? "مبيعات الطلبات + الدخل الإضافي" : "Orders + external income"}</span>
             </div>
 
-            <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-rose-800 block truncate">
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 shadow-xs">
+              <span className="text-[11px] font-bold text-rose-800 block truncate">
                 {isRtl ? "المصروفات التشغيلية" : "Operating Expenses"}
               </span>
-              <strong className="font-playfair text-base font-black text-rose-700 block mt-1">
+              <strong className="font-playfair text-xl font-black text-rose-700 block mt-1 tabular-nums">
                 -{formatCurrency(totalOperatingExpenses)}
               </strong>
-              <span className="text-[9px] text-rose-600 block mt-0.5">{isRtl ? "مصاريف تشغيل المتجر" : "Excl. purchase invoices"}</span>
+              <span className="text-[10px] text-rose-600 block mt-0.5">{isRtl ? "مصاريف تشغيل المتجر" : "Excl. purchase invoices"}</span>
             </div>
 
-            <div className="rounded-2xl border border-purple-200 bg-purple-50/40 p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-purple-800 block truncate">
+            <div className="rounded-2xl border border-purple-200 bg-purple-50/40 p-4 shadow-xs">
+              <span className="text-[11px] font-bold text-purple-800 block truncate">
                 {isRtl ? "فواتير الشراء والتوريد" : "Purchase Invoices"}
               </span>
-              <strong className="font-playfair text-base font-black text-purple-700 block mt-1">
+              <strong className="font-playfair text-xl font-black text-purple-700 block mt-1 tabular-nums">
                 -{formatCurrency(totalPurchaseInvoices)}
               </strong>
-              <span className="text-[9px] text-purple-600 block mt-0.5">{isRtl ? "تقتطع من الإجمالي فقط" : "Deducted from liquidity"}</span>
+              <span className="text-[10px] text-purple-600 block mt-0.5">{isRtl ? "مشتريات البضاعة من الموردين" : "Supplier stock purchases"}</span>
             </div>
 
-            <div className="rounded-2xl border border-[#D8B46A]/40 bg-[#FFF9EB]/60 p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-[#942E3A] block truncate">
-                {isRtl ? "صافي الربح التشغيلي" : "Net Operating Profit"}
+            <div className="rounded-2xl border border-[#942E3A]/20 bg-[#FFF9EB]/60 p-4 shadow-xs">
+              <span className="text-[11px] font-bold text-[#942E3A] block truncate">
+                {isRtl ? "إجمالي الصادر" : "Total Outflow"}
               </span>
-              <strong className="font-playfair text-base font-black text-[#942E3A] block mt-1">
-                {formatCurrency(netOperatingProfit)}
+              <strong className="font-playfair text-xl font-black text-[#942E3A] block mt-1 tabular-nums">
+                -{formatCurrency(totalOperatingExpenses + totalPurchaseInvoices)}
               </strong>
-              <span className="text-[9px] text-[#6B1F2A]/60 block mt-0.5">{isRtl ? "المبيعات - تكلفة المبيعات - المصروفات" : "Sales - COGS - Expenses"}</span>
-            </div>
-
-            <div className="rounded-2xl border border-[#942E3A]/20 bg-gradient-to-br from-[#FFF9EB] to-[#F5E6C8] p-3 shadow-xs">
-              <span className="text-[10px] font-extrabold text-[#942E3A] block truncate">
-                {isRtl ? "إجمالي السيولة" : "Total Treasury Liquidity"}
+              <span className="text-[10px] text-[#6B1F2A]/70 block mt-0.5">
+                {isRtl ? "المصروفات التشغيلية + فواتير الشراء" : "Expenses + purchase invoices"}
               </span>
-              <strong className="font-playfair text-base font-black text-[#942E3A] block mt-1">
-                {formatCurrency(paymentAccounts.totalLiquidity + totalIncome - totalPurchaseInvoices)}
-              </strong>
-              <span className="text-[9px] text-[#942E3A]/80 font-bold block mt-0.5">{isRtl ? "إجمالي أرصدة الحسابات" : "Total cash & accounts"}</span>
-            </div>
-
-            {/* Card 7: Live Safe Balance After Week Settlement (Without having to lock week) */}
-            <div className="rounded-2xl border-2 border-[#D8B46A] bg-gradient-to-br from-[#FFFDF5] via-[#FFF9EB] to-[#FCECC9] p-3 shadow-sm relative overflow-hidden flex flex-col justify-between">
-              <div className="absolute top-0 right-0 left-0 h-1 bg-gradient-to-r from-[#942E3A] via-[#D8B46A] to-[#942E3A]" />
-              <div>
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[10px] font-black text-[#942E3A] block truncate">
-                    {isRtl ? "الرصيد بعد إقفال الأسبوع" : "Vault (After Week Close)"}
-                  </span>
-                  <span className="rounded-full bg-[#942E3A]/10 px-1.5 py-0.2 text-[8px] font-extrabold text-[#942E3A] shrink-0" title={isRtl ? "الرصيد المحسوب حاليًا بعد إقفال الأسبوع، من غير إقفاله فعليًا" : "Live projected after week close without locking"}>
-                    {isRtl ? "لحظياً" : "Live"}
-                  </span>
-                </div>
-                <strong className={`font-playfair text-base sm:text-lg font-black block mt-1 ${liveSafeBalanceAfterSettlement >= 0 ? "text-[#942E3A]" : "text-rose-700"}`}>
-                  {formatCurrency(liveSafeBalanceAfterSettlement)}
-                </strong>
-              </div>
-              <div className="mt-1 pt-1 border-t border-[#942E3A]/10 flex flex-col gap-0.5">
-                <span className="text-[9px] text-[#6B1F2A]/75 font-semibold block truncate">
-                  {isRtl ? "الرصيد الفعلي بعد الإقفال" : "Net vault balance post-close"}
-                </span>
-                {unclosedWeeksSales > 0 ? (
-                  <span className="text-[8px] text-amber-900 font-bold block truncate" title={isRtl ? "مبيعات محتسبة من الأسبوع الجاري قبل الإغلاق" : "Included current active week sales"}>
-                    {isRtl ? `+ ${formatCurrency(unclosedWeeksSales)} مبيعات الأسبوع` : `+ ${formatCurrency(unclosedWeeksSales)} active week`}
-                  </span>
-                ) : (
-                  <span className="text-[8px] text-[#6B1F2A]/50 block truncate">
-                  {isRtl ? "بعد خصم المصروفات وفواتير الشراء" : "After expenses & stock invoices"}
-                  </span>
-                )}
-              </div>
             </div>
           </div>
 
@@ -2174,6 +1819,7 @@ export default function FinancialsClient({
                           : expenseCategoryFilter === "utilities" ? "الخدمات والمرافق"
                           : expenseCategoryFilter === "salaries" ? "الرواتب والعمولات"
                           : expenseCategoryFilter === "purchase_invoice" ? "فواتير الشراء والتوريد"
+                          : expenseCategoryFilter === "order_sales" ? "مبيعات الطلبات"
                           : "مصروفات أخرى")
                         : expenseCategoryFilter)}
                   </span>
@@ -2263,6 +1909,7 @@ export default function FinancialsClient({
                           </div>
                           <div className="space-y-0.5">
                             {[
+                              { id: "order_sales", ar: "مبيعات الطلبات", en: "Order Sales", icon: ShoppingBag },
                               { id: "capital", ar: "رأس مال / استثمارات", en: "Capital / Investment", icon: PiggyBank },
                               { id: "external_profit", ar: "أرباح خارجية", en: "External Profits", icon: TrendingUp },
                               { id: "supplier_refund", ar: "استرداد ومرتجعات توريد", en: "Supplier Refunds", icon: ArrowRightLeft },
@@ -2329,7 +1976,6 @@ export default function FinancialsClient({
                       {filteredExpenses.map((expense) => {
                         const isIncome = expense.type === "income";
                         const isPurchase = expense.category === "purchase_invoice" || expense.isPurchaseInvoice;
-                        const locked = isEntryLocked(expense.date);
 
                         return (
                           <tr key={expense.id} className="hover:bg-[#FFF9EB]/50 transition">
@@ -2376,13 +2022,21 @@ export default function FinancialsClient({
                               )}
                             </td>
                             <td className="py-3 text-center whitespace-nowrap">
-                              {locked || expense.isPurchaseInvoice ? (
+                              {expense.isOrderIncome && expense.orderId ? (
+                                <Link
+                                  href={`/admin/orders/${expense.orderId}`}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
+                                >
+                                  <span>{isRtl ? "عرض الطلب" : "View Order"}</span>
+                                  <ArrowUpRight className="h-3 w-3" />
+                                </Link>
+                              ) : expense.isPurchaseInvoice ? (
                                 <span
                                   className="inline-flex items-center gap-1 rounded-md bg-stone-100 px-2 py-1 text-[10px] font-bold text-stone-500 border border-stone-200"
-                                  title={isRtl ? "أسبوع مغلق ومسجّل رسمياً، لا يمكن تعديله" : "Settled week transaction locked"}
+                                  title={isRtl ? "فاتورة شراء مرتبطة بالموردين" : "Linked purchase invoice"}
                                 >
                                   <Lock className="h-3 w-3 text-stone-400" />
-                                  <span>{isRtl ? "مغلق" : "Locked"}</span>
+                                  <span>{isRtl ? "فاتورة شراء" : "Purchase"}</span>
                                 </span>
                               ) : (
                                 <div className="flex items-center justify-center gap-1">
@@ -2415,7 +2069,6 @@ export default function FinancialsClient({
                   {filteredExpenses.map((expense) => {
                     const isIncome = expense.type === "income";
                     const isPurchase = expense.category === "purchase_invoice" || expense.isPurchaseInvoice;
-                    const locked = isEntryLocked(expense.date);
 
                     return (
                       <div key={expense.id} className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/30 p-3 text-xs space-y-2">
@@ -2459,10 +2112,18 @@ export default function FinancialsClient({
 
                           <div className="flex items-center gap-2">
                             <span className="text-[#6B1F2A]/60">{getAccountLabel(expense.paymentAccount, isRtl)}</span>
-                            {locked || expense.isPurchaseInvoice ? (
+                            {expense.isOrderIncome && expense.orderId ? (
+                              <Link
+                                href={`/admin/orders/${expense.orderId}`}
+                                className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 border border-emerald-200"
+                              >
+                                <span>{isRtl ? "الطلب" : "Order"}</span>
+                                <ArrowUpRight className="h-2.5 w-2.5" />
+                              </Link>
+                            ) : expense.isPurchaseInvoice ? (
                               <span className="inline-flex items-center gap-1 rounded bg-stone-100 px-1.5 py-0.5 text-[9px] font-bold text-stone-500">
                                 <Lock className="h-2.5 w-2.5" />
-                                <span>{isRtl ? "مغلق" : "Locked"}</span>
+                                <span>{isRtl ? "فاتورة" : "Invoice"}</span>
                               </span>
                             ) : (
                               <div className="flex items-center gap-1">
@@ -2496,265 +2157,78 @@ export default function FinancialsClient({
         </div>
       )}
 
-      {/* TAB 5: SETTLEMENTS */}
-      {activeTab === "settlements" && (
-        <div className="space-y-6">
-          {/* HEADER */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#942E3A]/10 pb-4">
-            <div>
-              <h2 className="font-playfair text-xl font-extrabold text-[#942E3A]">
-                {isRtl ? "التسوية الأسبوعية (السبت - الجمعة)" : "Weekly Settlement (Sat - Fri)"}
-              </h2>
-              <p className="text-xs text-[#6B1F2A]/70 mt-0.5">
-                {isRtl
-                  ? "دورة الأسبوع الرسمية تبدأ من السبت حتى الجمعة. يمكنك متابعة الأسبوع الحالي، وإغلاق الأسابيع السابقة، واستعراض كافة التفاصيل."
-                  : "Official week cycle runs Sat to Fri. Track active week, close past weeks, and inspect full details."}
-              </p>
-            </div>
-          </div>
-
-          {/* SECTION 1: HIGHLIGHTED CURRENT ACTIVE WEEK */}
-          {currentWeekPeriod && (
-            <div className="rounded-2xl border-2 border-[#942E3A]/30 bg-gradient-to-br from-[#FFF9EB] via-[#FFF6E3] to-[#FCE8D5] p-4 sm:p-6 shadow-md relative overflow-hidden">
-              <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-[#942E3A] via-[#D8B46A] to-[#942E3A]" />
-
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#942E3A]/15 pb-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="rounded-full bg-[#942E3A] px-3 py-1 text-[11px] font-bold text-white shadow-xs">
-                      {currentWeekPeriod.weekId}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 border border-emerald-300 px-3 py-0.5 text-[11px] font-bold text-emerald-800 animate-pulse">
-                      <span className="h-2 w-2 rounded-full bg-emerald-600" />
-                      {isRtl ? "الأسبوع الحالي (جارٍ العمل به)" : "Current Active Week (In Progress)"}
-                    </span>
-                  </div>
-                  <h3 className="font-playfair text-base sm:text-lg font-bold text-[#942E3A]">
-                    {isRtl
-                      ? `أسبوع السبت ${currentWeekPeriod.startSat.toLocaleDateString("ar-EG", { day: "numeric", month: "long" })} – الجمعة ${currentWeekPeriod.endFri.toLocaleDateString("ar-EG", { day: "numeric", month: "long", year: "numeric" })}`
-                      : `Sat ${currentWeekPeriod.startSat.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – Fri ${currentWeekPeriod.endFri.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
-                  </h3>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInspectingWeek(currentWeekPeriod);
-                      setActiveInspectTab("orders");
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#942E3A]/30 bg-white px-3.5 py-2 text-xs font-bold text-[#942E3A] hover:bg-[#FFF9EB] transition shadow-xs"
-                  >
-                    <Eye className="h-4 w-4 text-[#D8B46A]" />
-                    <span>{isRtl ? "استعراض تفاصيل الأسبوع الحالي" : "Inspect Week Details"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* METRICS GRID FOR CURRENT WEEK */}
-              <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                <div className="rounded-xl bg-white/90 p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "إجمالي المبيعات" : "Total Sales"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-[#942E3A]">
-                    {formatCurrency(currentWeekPeriod.totalSales)}
-                  </strong>
-                  <span className="text-[9px] text-[#6B1F2A]/50 block mt-0.5">{currentWeekPeriod.ordersCount} {isRtl ? "طلبيات" : "orders"}</span>
-                </div>
-
-                <div className="rounded-xl bg-white/90 p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "تكلفة البضاعة المباعة" : "Product COGS"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-[#6B1F2A]">
-                    {formatCurrency(currentWeekPeriod.totalCOGS)}
-                  </strong>
-                </div>
-
-                <div className="rounded-xl bg-white/90 p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "المصروفات" : "Expenses"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-red-600">
-                    {formatCurrency(currentWeekPeriod.totalExpenses)}
-                  </strong>
-                  <span className="text-[9px] text-[#6B1F2A]/50 block mt-0.5">{currentWeekPeriod.expensesCount} {isRtl ? "مصروفات" : "entries"}</span>
-                </div>
-
-                <div className="rounded-xl bg-white/90 p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "الخصومات" : "Discounts"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-amber-700">
-                    {formatCurrency(currentWeekPeriod.totalDiscounts)}
-                  </strong>
-                </div>
-
-                <div className="col-span-2 sm:col-span-1 rounded-xl bg-[#942E3A] p-2.5 text-white shadow-xs">
-                  <span className="text-[10px] font-bold text-white/80 block">{isRtl ? "صافي ربح الأسبوع" : "Weekly Net Profit"}</span>
-                  <strong className="font-playfair text-base sm:text-lg font-black text-[#D8B46A]">
-                    {formatCurrency(currentWeekPeriod.netProfit)}
-                  </strong>
-                </div>
-              </div>
-
-              {/* PAYMENT BREAKDOWN */}
-              <div className="mt-3 flex flex-wrap gap-2 text-[11px] bg-white/60 p-2 rounded-xl border border-[#942E3A]/10">
-                <span className="font-bold text-[#942E3A]">{isRtl ? "تحصيلات الأسبوع:" : "Collections:"}</span>
-                <span className="text-[#6B1F2A]">{isRtl ? "كاش:" : "Cash:"} <strong>{formatCurrency(currentWeekPeriod.cashSales)}</strong></span>
-                <span className="text-[#6B1F2A]/30">|</span>
-                <span className="text-[#6B1F2A]">{isRtl ? "إنستا باي/فيزا:" : "InstaPay/Visa:"} <strong>{formatCurrency(currentWeekPeriod.instapaySales)}</strong></span>
-                <span className="text-[#6B1F2A]/30">|</span>
-                <span className="text-[#6B1F2A]">{isRtl ? "محفظة:" : "Wallet:"} <strong>{formatCurrency(currentWeekPeriod.walletSales)}</strong></span>
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 2: UNCLOSED PAST WEEKS */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-playfair text-base font-bold text-[#942E3A] flex items-center gap-2">
-                <Clock className="h-4.5 w-4.5 text-amber-600" />
-                <span>{isRtl ? "أسابيع سابقة لم تُقفل بعد (تحتاج إلى إجراء)" : "Unclosed Past Weeks (Action Required)"}</span>
-              </h3>
-              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
-                {unclosedPastWeeks.length} {isRtl ? "أسابيع معلقة" : "pending"}
-              </span>
-            </div>
-
-            {unclosedPastWeeks.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[#942E3A]/20 bg-[#FFF9EB]/30 p-6 text-center text-xs text-[#6B1F2A]/60">
-                {isRtl ? "لا توجد أسابيع سابقة معلقة. جميع الأسابيع السابقة مغلقة ومسجلة بنجاح." : "No pending unclosed weeks. All past weeks have been settled and locked."}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {unclosedPastWeeks.map((week) => (
-                  <div
-                    key={week.weekId}
-                    className="rounded-2xl border border-amber-300 bg-amber-50/50 p-4 text-xs shadow-xs space-y-3"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-amber-200 pb-2.5">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-[#942E3A] text-sm">{week.weekId}</span>
-                          <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[9px] font-bold text-amber-900">
-                            {isRtl ? "أسبوع غير مغلق" : "Unclosed Week"}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#6B1F2A]/70 mt-0.5">
-                          {isRtl
-                            ? `السبت ${week.startSat.toLocaleDateString("ar-EG", { day: "numeric", month: "short" })} – الجمعة ${week.endFri.toLocaleDateString("ar-EG", { day: "numeric", month: "short", year: "numeric" })}`
-                            : `Sat ${week.startSat.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – Fri ${week.endFri.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectingWeek(week);
-                            setActiveInspectTab("orders");
-                          }}
-                          className="rounded-xl border border-[#942E3A]/20 bg-white px-3 py-1.5 text-xs font-bold text-[#942E3A] hover:bg-[#FFF9EB]"
-                        >
-                          <Eye className="h-3.5 w-3.5 text-[#D8B46A] inline ltr:mr-1 rtl:ml-1" />
-                          <span>{isRtl ? "معاينة التفاصيل والطلبيات" : "View Details"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openSettlingModal(week)}
-                          className="rounded-xl bg-[#942E3A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#7A242F]"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5 text-[#D8B46A] inline ltr:mr-1 rtl:ml-1" />
-                          <span>{isRtl ? "إقفال التسوية" : "Complete Settlement"}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                      <div>{isRtl ? "المبيعات:" : "Sales:"} <strong>{formatCurrency(week.totalSales)}</strong> ({week.ordersCount})</div>
-                      <div>{isRtl ? "المصروفات:" : "Expenses:"} <strong className="text-red-600">{formatCurrency(week.totalExpenses)}</strong> ({week.expensesCount})</div>
-                      <div>{isRtl ? "صافي الربح:" : "Net Profit:"} <strong className="text-[#942E3A] font-bold">{formatCurrency(week.netProfit)}</strong></div>
-                      <div>{isRtl ? "التحصيلات:" : "Collections:"} <strong>كاش {formatCurrency(week.cashSales)}</strong></div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* SECTION 3: CLOSED SETTLEMENTS ARCHIVE */}
-          <div className="space-y-3 pt-2">
-            <h3 className="font-playfair text-base font-bold text-[#942E3A] flex items-center gap-2">
-              <Lock className="h-4 w-4 text-[#942E3A]" />
-              <span>{isRtl ? "أرشيف التسويات المغلقة والمكتملة" : "Closed Settlements Archive"}</span>
-            </h3>
-
-            {closedWeeks.length === 0 ? (
-              <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-6 text-center text-xs text-[#6B1F2A]/60">
-                {isRtl ? "لا توجد تسويات مغلقة سابقة في الأرشيف حتى الآن." : "No closed settlements in archive yet."}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {closedWeeks.map((week) => (
-                  <div key={week.weekId} className="rounded-2xl border border-[#942E3A]/15 bg-white p-3.5 text-xs shadow-xs space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-[#942E3A]/10 pb-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-[#942E3A]">{week.weekId}</span>
-                          <span className="rounded-full bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 text-[9px] font-bold text-emerald-800">
-                            {isRtl ? "مكتمل ومغلق" : "Completed & Locked"}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-[#6B1F2A]/70 mt-0.5">
-                          {isRtl
-                            ? `السبت ${week.startSat.toLocaleDateString("ar-EG", { day: "numeric", month: "short" })} – الجمعة ${week.endFri.toLocaleDateString("ar-EG", { day: "numeric", month: "short", year: "numeric" })}`
-                            : `Sat ${week.startSat.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – Fri ${week.endFri.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInspectingWeek(week);
-                          setActiveInspectTab("orders");
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-3 py-1.5 text-xs font-bold text-[#942E3A] hover:bg-[#FFF3D6]"
-                      >
-                        <Eye className="h-3.5 w-3.5 text-[#D8B46A]" />
-                        <span>{isRtl ? "استعراض أرشيف الأسبوع والطلبيات" : "Inspect Week Archive"}</span>
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                      <div>{isRtl ? "المبيعات:" : "Sales:"} <strong>{formatCurrency(week.totalSales)}</strong></div>
-                      <div>{isRtl ? "المصروفات:" : "Expenses:"} <strong>{formatCurrency(week.totalExpenses)}</strong></div>
-                      <div>{isRtl ? "صافي الربح:" : "Net Profit:"} <strong className="text-[#942E3A]">{formatCurrency(week.netProfit)}</strong></div>
-                      <div>{isRtl ? "تاريخ الإغلاق:" : "Settled On:"} <strong>{week.dbSettlement ? new Date(week.dbSettlement.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "-"}</strong></div>
-                    </div>
-
-                    {week.dbSettlement?.notes && (
-                      <p className="text-[10px] bg-[#FFF9EB] p-2 rounded-lg text-[#6B1F2A]/80">
-                        <strong>{isRtl ? "ملاحظات الإغلاق:" : "Settlement Notes:"}</strong> {week.dbSettlement.notes}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* TAB 6: ORDERS PROFIT */}
       {activeTab === "orders" && (
         <div className="space-y-4">
           <div>
             <h2 className="font-playfair text-lg font-bold text-[#942E3A]">{isRtl ? "تفاصيل ربحية الطلبات" : "Order Profitability Breakdown"}</h2>
-            <p className="text-xs text-[#6B1F2A]/70">{isRtl ? "مقارنة سعر البيع بتكلفة شراء المنتجات لكل طلب." : "Compare sales price against wholesale cash item costs per order."}</p>
+            <p className="text-xs text-[#6B1F2A]/70">
+              {isRtl
+                ? "صافي مبيعات الأوردر (بعد الخصم والشحن) وصافي الربح بعد طرح جملة المنتج."
+                : "Order net sales (after discount & shipping) and net profit after deducting product wholesale cost."}
+            </p>
           </div>
 
-          {/* Search Toolbar */}
-          <div className="rounded-xl border border-[#D8B46A]/40 bg-[#FFF9EB]/60 px-3 py-2 text-xs text-[#6B1F2A]">
-            <span className="font-bold">{isRtl ? "مصاريف الفترة الموزعة: " : "Period expenses allocated: "}</span>
-            <span className="font-black text-[#942E3A]">{formatCurrency(profitabilityExpenses)}</span>
-            <span className="ml-2 text-[10px] text-[#6B1F2A]/70">
-              {isRtl ? "يتم توزيعها حسب نسبة مبيعات كل طلب. فواتير الشراء والدخل خارج الحساب." : "Allocated by each order's share of period sales. Purchase invoices and income are excluded."}
-            </span>
-          </div>
+          {(() => {
+            const ordersTotalSales = filteredOrders.reduce((s, o) => s + Number(o.totalPrice || 0), 0);
+            const ordersTotalCost = filteredOrders.reduce((s, o) => s + Number(o.itemsCost || 0), 0);
+            const ordersTotalDiscount = filteredOrders.reduce((s, o) => s + Number(o.discountAmount || 0), 0);
+            const ordersTotalProfit = filteredOrders.reduce((s, o) => s + Number(o.orderProfit || 0), 0);
+            const ordersMarginPct = ordersTotalSales > 0 ? Math.round((ordersTotalProfit / ordersTotalSales) * 100) : 0;
+            const ordersAvgProfit = filteredOrders.length > 0 ? Math.round(ordersTotalProfit / filteredOrders.length) : 0;
+
+            return (
+              <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+                <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 shadow-xs">
+                  <span className="text-[11px] font-bold text-[#6B1F2A]/70 block truncate">
+                    {isRtl ? "إجمالي المبيعات (بعد الخصم والشحن)" : "Total Orders Net Sales"}
+                  </span>
+                  <strong className="font-playfair text-xl font-black text-[#942E3A] block mt-1 tabular-nums">
+                    {formatCurrency(ordersTotalSales)}
+                  </strong>
+                  <span className="text-[10px] text-[#6B1F2A]/60 block mt-0.5">
+                    {isRtl ? `${filteredOrders.length} طلب | خصومات ${formatCurrency(ordersTotalDiscount)}` : `${filteredOrders.length} orders | discounts ${formatCurrency(ordersTotalDiscount)}`}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-[#942E3A]/15 bg-white p-4 shadow-xs">
+                  <span className="text-[11px] font-bold text-[#6B1F2A]/70 block truncate">
+                    {isRtl ? "إجمالي جملة المنتجات" : "Total Wholesale Cost"}
+                  </span>
+                  <strong className="font-playfair text-xl font-black text-[#6B1F2A] block mt-1 tabular-nums">
+                    {formatCurrency(ordersTotalCost)}
+                  </strong>
+                  <span className="text-[10px] text-[#6B1F2A]/60 block mt-0.5">
+                    {isRtl ? "تكلفة شراء البضاعة المباعة" : "Cost of goods sold"}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-xs">
+                  <span className="text-[11px] font-bold text-emerald-800 block truncate">
+                    {isRtl ? "إجمالي صافي ربح الطلبات" : "Total Orders Net Profit"}
+                  </span>
+                  <strong className={`font-playfair text-xl font-black block mt-1 tabular-nums ${ordersTotalProfit >= 0 ? "text-emerald-700" : "text-red-700"}`}>
+                    {formatCurrency(ordersTotalProfit)}
+                  </strong>
+                  <span className="text-[10px] text-emerald-700/80 block mt-0.5">
+                    {isRtl ? `متوسط ربح الطلب: ${formatCurrency(ordersAvgProfit)}` : `Avg profit / order: ${formatCurrency(ordersAvgProfit)}`}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-[#D8B46A]/40 bg-[#FFFDF5] p-4 shadow-xs">
+                  <span className="text-[11px] font-bold text-[#942E3A] block truncate">
+                    {isRtl ? "هامش ربح الطلبات %" : "Orders Profit Margin %"}
+                  </span>
+                  <strong className="font-playfair text-xl font-black text-[#942E3A] block mt-1 tabular-nums">
+                    {ordersMarginPct}%
+                  </strong>
+                  <span className="text-[10px] text-[#6B1F2A]/60 block mt-0.5">
+                    {isRtl ? "صافي الربح ÷ صافي المبيعات" : "Net profit / net sales"}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="bg-white p-3 rounded-2xl border border-[#942E3A]/10">
             <div className="relative w-full">
@@ -2770,24 +2244,23 @@ export default function FinancialsClient({
           </div>
 
           <div className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs overflow-x-auto">
-            <table className="w-full text-start text-xs">
-              <thead className="border-b border-[#942E3A]/10 text-[10px] uppercase text-[#6B1F2A]/60">
+            <table className="w-full border-collapse text-xs">
+              <thead className="border-b border-[#942E3A]/15 bg-[#FFF9EB]/50 text-[11px] font-bold text-[#6B1F2A]/80">
                 <tr>
-                  <th className="pb-2 text-start">{isRtl ? "رقم الطلب" : "Order #"}</th>
-                  <th className="pb-2 text-start">{isRtl ? "العميل" : "Customer"}</th>
-                  <th className="pb-2 text-center">{isRtl ? "الحالة" : "Status"}</th>
-                  <th className="pb-2 text-end">{isRtl ? "إجمالي المبيعات" : "Total Sales"}</th>
-                  <th className="pb-2 text-end">{isRtl ? "تكلفة المنتج" : "Product Cost"}</th>
-                  <th className="pb-2 text-end">{isRtl ? "الخصم" : "Discount"}</th>
-                  <th className="pb-2 text-end">{isRtl ? "ربح الطلب" : "Order Profit"}</th>
-                  <th className="pb-2 text-center">{isRtl ? "الهامش %" : "Margin %"}</th>
-                  <th className="pb-2 text-end">{isRtl ? "صافي ربح الأوردر" : "Net Profit / Order"}</th>
+                  <th className="px-3 py-2.5 text-start whitespace-nowrap">{isRtl ? "رقم الطلب" : "Order #"}</th>
+                  <th className="px-3 py-2.5 text-start whitespace-nowrap">{isRtl ? "العميل" : "Customer"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "الحالة" : "Status"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "صافي المبيعات" : "Order Net Sales"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "الخصم" : "Discount"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "جملة المنتج" : "Product Cost"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "صافي الربح" : "Net Profit"}</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">{isRtl ? "الهامش %" : "Margin %"}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#942E3A]/10">
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-xs text-[#6B1F2A]/60">
+                    <td colSpan={8} className="py-10 text-center text-xs text-[#6B1F2A]/60">
                       {ordersProfit.length === 0
                         ? (isRtl ? "لا توجد طلبات مسلّمة في الفترة المحددة." : "No delivered orders in the selected period.")
                         : (isRtl ? "لا توجد طلبات مطابقة للبحث الحالي." : "No orders match the current search.")}
@@ -2795,25 +2268,27 @@ export default function FinancialsClient({
                   </tr>
                 ) : filteredOrders.map((order) => (
                   <tr key={order.id} className="hover:bg-[#FFF9EB]/50 transition">
-                    <td className="py-2.5 text-start font-bold text-[#942E3A]">
-                      <Link href={`/admin/orders/${order.id}`} className="hover:underline flex items-center gap-1">
+                    <td className="px-3 py-3 text-start font-bold text-[#942E3A] whitespace-nowrap">
+                      <Link href={`/admin/orders/${order.id}`} className="hover:underline inline-flex items-center gap-1">
                         <span>{order.orderNumber}</span>
                         <ArrowUpRight className="h-3 w-3 text-[#D8B46A]" />
                       </Link>
                     </td>
-                    <td className="py-2.5 text-start text-[#6B1F2A]">{order.customerName}</td>
-                    <td className="py-2.5 text-center">
-                      <span className="rounded-md bg-[#FFF9EB] px-2 py-0.5 text-[10px] font-bold text-[#942E3A]">
+                    <td className="px-3 py-3 text-start text-[#6B1F2A] whitespace-nowrap">{order.customerName}</td>
+                    <td className="px-3 py-3 text-center whitespace-nowrap">
+                      <span className="inline-block rounded-md bg-[#FFF9EB] px-2.5 py-0.5 text-[10px] font-bold text-[#942E3A]">
                         {order.status === "delivered" ? (isRtl ? "تم التسليم" : "delivered") : order.status}
                       </span>
                     </td>
-                    <td className="py-2.5 text-end font-bold text-[#942E3A]">{formatCurrency(order.totalPrice)}</td>
-                    <td className="py-2.5 text-end text-[#6B1F2A]">{formatCurrency(order.itemsCost)}</td>
-                    <td className="py-2.5 text-end text-red-600">{formatCurrency(order.discountAmount)}</td>
-                    <td className="py-2.5 text-end font-black text-[#942E3A]">{formatCurrency(order.orderProfit)}</td>
-                    <td className="py-2.5 text-center">
+                    <td className="px-3 py-3 text-center font-bold text-[#942E3A] whitespace-nowrap tabular-nums">{formatCurrency(order.totalPrice)}</td>
+                    <td className="px-3 py-3 text-center text-red-600 whitespace-nowrap tabular-nums">{formatCurrency(order.discountAmount)}</td>
+                    <td className="px-3 py-3 text-center text-[#6B1F2A] whitespace-nowrap tabular-nums">{formatCurrency(order.itemsCost)}</td>
+                    <td className={`px-3 py-3 text-center font-black whitespace-nowrap tabular-nums ${order.orderProfit >= 0 ? "text-emerald-700" : "text-red-700"}`}>
+                      {formatCurrency(order.orderProfit)}
+                    </td>
+                    <td className="px-3 py-3 text-center whitespace-nowrap">
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
                           order.profitMargin >= 30
                             ? "bg-green-100 text-green-800"
                             : order.profitMargin >= 15
@@ -2823,14 +2298,6 @@ export default function FinancialsClient({
                       >
                         {order.profitMargin}%
                       </span>
-                    </td>
-                    <td
-                      className={`py-2.5 text-end font-black ${
-                        order.netOrderProfit >= 0 ? "text-emerald-700" : "text-red-700"
-                      }`}
-                      title={formatCurrency(order.weeklyExpenseShare)}
-                    >
-                      {formatCurrency(order.netOrderProfit)}
                     </td>
                   </tr>
                 ))}
@@ -3302,307 +2769,6 @@ export default function FinancialsClient({
         </div>
       )}
 
-      {/* WEEK INSPECTOR MODAL */}
-      {inspectingWeek && (
-        <div dir={isRtl ? "rtl" : "ltr"} className="fixed inset-0 z-50 flex items-center justify-center bg-[#8B7CC7]/45 backdrop-blur-[2px] p-3 sm:p-4 text-start">
-          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-[#942E3A]/10 bg-[#FFF9EB] px-5 py-3.5">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-extrabold text-[#942E3A] text-sm sm:text-base">{inspectingWeek.weekId}</span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                      inspectingWeek.isCurrentWeek
-                        ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                        : inspectingWeek.isLocked
-                        ? "bg-stone-200 text-stone-800"
-                        : "bg-amber-100 text-amber-800 border border-amber-300"
-                    }`}
-                  >
-                    {inspectingWeek.isCurrentWeek
-                      ? isRtl
-                        ? "الأسبوع الحالي (جارٍ العمل)"
-                        : "Current Active Week"
-                      : inspectingWeek.isLocked
-                      ? isRtl
-                        ? "أسبوع مغلق ومكتمل"
-                        : "Completed & Locked"
-                      : isRtl
-                      ? "أسبوع غير مغلق (مستحق الإغلاق)"
-                      : "Unclosed Week"}
-                  </span>
-                </div>
-                <p className="text-xs font-bold text-[#6B1F2A]/70 mt-0.5">
-                  {isRtl
-                    ? `دورة الأسبوع: السبت ${inspectingWeek.startSat.toLocaleDateString("ar-EG", { day: "numeric", month: "long" })} – الجمعة ${inspectingWeek.endFri.toLocaleDateString("ar-EG", { day: "numeric", month: "long", year: "numeric" })}`
-                    : `Cycle: Sat ${inspectingWeek.startSat.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – Fri ${inspectingWeek.endFri.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
-                </p>
-              </div>
-              <button type="button" onClick={() => setInspectingWeek(null)} className="rounded-lg p-1 text-[#6B1F2A]/60 hover:bg-[#942E3A]/10 hover:text-[#942E3A]">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
-              {/* KPI Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                <div className="rounded-xl bg-[#FFF9EB] p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "المبيعات" : "Total Sales"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-[#942E3A]">{formatCurrency(inspectingWeek.totalSales)}</strong>
-                </div>
-                <div className="rounded-xl bg-[#FFF9EB] p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "تكلفة البضاعة المباعة" : "COGS"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-[#6B1F2A]">{formatCurrency(inspectingWeek.totalCOGS)}</strong>
-                </div>
-                <div className="rounded-xl bg-[#FFF9EB] p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "المصروفات" : "Expenses"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-red-600">{formatCurrency(inspectingWeek.totalExpenses)}</strong>
-                </div>
-                <div className="rounded-xl bg-[#FFF9EB] p-2.5 border border-[#942E3A]/10">
-                  <span className="text-[10px] font-bold text-[#6B1F2A]/60 block">{isRtl ? "الخصومات" : "Discounts"}</span>
-                  <strong className="font-playfair text-sm sm:text-base font-extrabold text-amber-700">{formatCurrency(inspectingWeek.totalDiscounts)}</strong>
-                </div>
-                <div className="col-span-2 sm:col-span-1 rounded-xl bg-[#942E3A] p-2.5 text-white">
-                  <span className="text-[10px] font-bold text-white/80 block">{isRtl ? "صافي الربح" : "Net Profit"}</span>
-                  <strong className="font-playfair text-base sm:text-lg font-black text-[#D8B46A]">{formatCurrency(inspectingWeek.netProfit)}</strong>
-                </div>
-              </div>
-
-              {/* Subtabs for Orders and Expenses */}
-              <div className="flex border-b border-[#942E3A]/10 gap-4 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setActiveInspectTab("orders")}
-                  className={`pb-2 border-b-2 transition ${activeInspectTab === "orders" ? "border-[#942E3A] text-[#942E3A]" : "border-transparent text-[#6B1F2A]/60"}`}
-                >
-                  {isRtl ? `طلبيات الأسبوع (${inspectingWeek.orders.length})` : `Week Orders (${inspectingWeek.orders.length})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveInspectTab("expenses")}
-                  className={`pb-2 border-b-2 transition ${activeInspectTab === "expenses" ? "border-[#942E3A] text-[#942E3A]" : "border-transparent text-[#6B1F2A]/60"}`}
-                >
-                  {isRtl ? `مصروفات الأسبوع (${inspectingWeek.expenses.length})` : `Week Expenses (${inspectingWeek.expenses.length})`}
-                </button>
-              </div>
-
-              {/* TAB 1: ORDERS TABLE */}
-              {activeInspectTab === "orders" && (
-                <div className="rounded-xl border border-[#942E3A]/10 overflow-hidden">
-                  {inspectingWeek.orders.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#6B1F2A]/60">{isRtl ? "لا توجد طلبيات مسجلة في هذا الأسبوع." : "No orders in this week."}</div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-start text-xs">
-                        <thead className="bg-[#FFF9EB] border-b border-[#942E3A]/10 text-[10px] uppercase text-[#6B1F2A]/70">
-                          <tr>
-                            <th className="p-2.5 text-start">{isRtl ? "رقم الطلب" : "Order #"}</th>
-                            <th className="p-2.5 text-start">{isRtl ? "العميل" : "Customer"}</th>
-                            <th className="p-2.5 text-center">{isRtl ? "طريقة الدفع" : "Payment"}</th>
-                            <th className="p-2.5 text-end">{isRtl ? "إجمالي المبلغ" : "Total Sales"}</th>
-                            <th className="p-2.5 text-end">{isRtl ? "الربح" : "Profit"}</th>
-                            <th className="p-2.5 text-center">{isRtl ? "الهامش %" : "Margin %"}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#942E3A]/10">
-                          {inspectingWeek.orders.map((ord) => (
-                            <tr key={ord.id} className="hover:bg-[#FFF9EB]/40">
-                              <td className="p-2.5 text-start font-bold text-[#942E3A]">{ord.orderNumber}</td>
-                              <td className="p-2.5 text-start text-[#6B1F2A]">{ord.customerName}</td>
-                              <td className="p-2.5 text-center uppercase text-[10px] font-bold text-[#6B1F2A]/70">{ord.paymentMethod}</td>
-                              <td className="p-2.5 text-end font-bold text-[#942E3A]">{formatCurrency(ord.totalPrice)}</td>
-                              <td className="p-2.5 text-end font-bold text-emerald-700">{formatCurrency(ord.orderProfit)}</td>
-                              <td className="p-2.5 text-center font-bold">{ord.profitMargin}%</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 2: EXPENSES TABLE */}
-              {activeInspectTab === "expenses" && (
-                <div className="rounded-xl border border-[#942E3A]/10 overflow-hidden">
-                  {inspectingWeek.expenses.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#6B1F2A]/60">{isRtl ? "لا توجد مصروفات مسجلة في هذا الأسبوع." : "No expenses in this week."}</div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-start text-xs">
-                        <thead className="bg-[#FFF9EB] border-b border-[#942E3A]/10 text-[10px] uppercase text-[#6B1F2A]/70">
-                          <tr>
-                            <th className="p-2.5 text-start">{isRtl ? "عنوان المصروف" : "Title"}</th>
-                            <th className="p-2.5 text-start">{isRtl ? "الفئة" : "Category"}</th>
-                            <th className="p-2.5 text-end">{isRtl ? "المبلغ" : "Amount"}</th>
-                            <th className="p-2.5 text-start">{isRtl ? "الحساب المالي" : "Account"}</th>
-                            <th className="p-2.5 text-end">{isRtl ? "التاريخ" : "Date"}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#942E3A]/10">
-                          {inspectingWeek.expenses.map((exp) => (
-                            <tr key={exp.id} className="hover:bg-[#FFF9EB]/40">
-                              <td className="p-2.5 text-start font-bold text-[#942E3A]">{exp.title}</td>
-                              <td className="p-2.5 text-start text-[#6B1F2A]">{getCategoryLabel(exp.category, isRtl)}</td>
-                              <td className="p-2.5 text-end font-bold text-red-600">{formatCurrency(exp.amount)}</td>
-                              <td className="p-2.5 text-start text-[10px] font-bold text-[#6B1F2A]/70">{getAccountLabel(exp.paymentAccount, isRtl)}</td>
-                              <td className="p-2.5 text-end text-[10px] text-[#6B1F2A]/70">{new Date(exp.date).toLocaleDateString(isRtl ? "ar-EG" : "en-GB", { month: "short", day: "numeric" })}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="flex items-center justify-between border-t border-[#942E3A]/10 bg-[#FFF9EB]/50 px-5 py-3.5">
-              <button
-                type="button"
-                onClick={() => setInspectingWeek(null)}
-                className="rounded-xl border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"
-              >
-                {isRtl ? "إغلاق النافذة" : "Close"}
-              </button>
-
-              {!inspectingWeek.isLocked && !inspectingWeek.isCurrentWeek && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = inspectingWeek;
-                    setInspectingWeek(null);
-                    openSettlingModal(target);
-                  }}
-                  className="rounded-xl bg-[#942E3A] px-4 py-2 text-xs font-bold text-white hover:bg-[#7A242F]"
-                >
-                  {isRtl ? "إقفال تسوية هذا الأسبوع" : "Proceed to Settle & Lock Week"}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* SETTLEMENT CONFIRMATION & LOCK MODAL */}
-      {settlingWeek && (
-        <div dir={isRtl ? "rtl" : "ltr"} className="fixed inset-0 z-50 flex items-center justify-center bg-[#8B7CC7]/45 backdrop-blur-[2px] p-3 sm:p-4 text-start">
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
-            {/* Header */}
-            <div className="flex items-center justify-between border-b border-[#942E3A]/10 bg-[#FFF9EB] px-5 py-3.5">
-              <div>
-                <h3 className="font-playfair text-base font-bold text-[#942E3A]">
-                  {isRtl ? `تأكيد وإغلاق تسوية الأسبوع (${settlingWeek.weekId})` : `Confirm & Lock Settlement (${settlingWeek.weekId})`}
-                </h3>
-                <p className="text-[11px] text-[#6B1F2A]/70 mt-0.5">
-                  {isRtl
-                    ? `دورة الأسبوع: السبت ${settlingWeek.startSat.toLocaleDateString("ar-EG", { day: "numeric", month: "short" })} – الجمعة ${settlingWeek.endFri.toLocaleDateString("ar-EG", { day: "numeric", month: "short", year: "numeric" })}`
-                    : `Sat ${settlingWeek.startSat.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – Fri ${settlingWeek.endFri.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
-                </p>
-              </div>
-              <button type="button" onClick={() => setSettlingWeek(null)} className="rounded-lg p-1 text-[#6B1F2A]/60 hover:bg-[#942E3A]/10 hover:text-[#942E3A]">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              {errorMsg && <div className="rounded-lg bg-red-50 p-2.5 text-xs text-red-700 border border-red-200">{errorMsg}</div>}
-
-              {/* Detailed Week Breakdown Preview */}
-              <div className="rounded-xl border border-[#942E3A]/15 bg-[#FFF9EB]/60 p-3.5 space-y-2">
-                <div className="flex justify-between"><span>{isRtl ? "إجمالي مبيعات الأسبوع:" : "Total Week Sales:"}</span><strong className="font-bold text-[#942E3A]">{formatCurrency(settlingWeek.totalSales)}</strong></div>
-                <div className="flex justify-between"><span>{isRtl ? "تكلفة البضاعة المباعة:" : "Product COGS:"}</span><strong>{formatCurrency(settlingWeek.totalCOGS)}</strong></div>
-                <div className="flex justify-between"><span>{isRtl ? "إجمالي المصروفات:" : "Total Expenses:"}</span><strong className="text-red-600">{formatCurrency(settlingWeek.totalExpenses)}</strong></div>
-                <div className="flex justify-between"><span>{isRtl ? "الخصومات المطبقة:" : "Total Discounts:"}</span><strong className="text-amber-700">{formatCurrency(settlingWeek.totalDiscounts)}</strong></div>
-
-                <div className="flex justify-between border-t border-[#942E3A]/20 pt-2 text-[#942E3A] font-extrabold text-sm">
-                  <span>{isRtl ? "صافي ربح الأسبوع للإغلاق:" : "Net Profit to Lock:"}</span>
-                  <strong className="text-[#D8B46A]">{formatCurrency(settlingWeek.netProfit)}</strong>
-                </div>
-              </div>
-
-              {/* Summary of Included Entries */}
-              <div className="rounded-xl bg-stone-50 border border-stone-200 p-3 text-[11px] space-y-1">
-                <div className="flex justify-between text-stone-700">
-                  <span>{isRtl ? "عدد طلبيات الأسبوع المسجلة:" : "Included Orders Count:"}</span>
-                  <strong>{settlingWeek.ordersCount} {isRtl ? "طلبات" : "orders"}</strong>
-                </div>
-                <div className="flex justify-between text-stone-700">
-                  <span>{isRtl ? "عدد مصروفات الأسبوع المسجلة:" : "Included Expenses Count:"}</span>
-                  <strong>{settlingWeek.expensesCount} {isRtl ? "مصروفات" : "expenses"}</strong>
-                </div>
-              </div>
-
-              {/* Editable Transfers Inputs */}
-              <div className="space-y-2.5 pt-1">
-                <h4 className="font-bold text-[#942E3A] text-xs">{isRtl ? "توزيع المبالغ المحولة إلى الحسابات:" : "Transferred Liquidity Amounts:"}</h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#6B1F2A] mb-1">{isRtl ? "تحويل كاش (COD):" : "Cash (COD):"}</label>
-                    <input
-                      type="number"
-                      value={cashTransferred}
-                      onChange={(e) => setCashTransferred(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[#942E3A]/20 p-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#942E3A]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#6B1F2A] mb-1">{isRtl ? "تحويل إنستا باي/فيزا:" : "InstaPay/Visa:"}</label>
-                    <input
-                      type="number"
-                      value={instapayTransferred}
-                      onChange={(e) => setInstapayTransferred(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[#942E3A]/20 p-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#942E3A]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#6B1F2A] mb-1">{isRtl ? "تحويل محفظة:" : "Wallet:"}</label>
-                    <input
-                      type="number"
-                      value={walletTransferred}
-                      onChange={(e) => setWalletTransferred(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[#942E3A]/20 p-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#942E3A]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Notes */}
-              <div>
-                <label className="block font-bold text-[#6B1F2A] mb-1">{isRtl ? "ملاحظات التسوية والتقرير" : "Settlement Notes"}</label>
-                <textarea
-                  value={settlementNotes}
-                  onChange={(e) => setSettlementNotes(e.target.value)}
-                  rows={2}
-                  placeholder={isRtl ? "مثال: تم إغلاق حسابات الأسبوع ومطابقة مبالغ الكاش والفيزا بنجاح" : "e.g., Closed weekly accounts and reconciled cash balances successfully"}
-                  className="w-full rounded-xl border border-[#942E3A]/20 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#942E3A]"
-                />
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-end gap-2 border-t border-[#942E3A]/10 bg-[#FFF9EB]/50 px-5 py-3.5">
-              <button
-                type="button"
-                onClick={() => setSettlingWeek(null)}
-                className="rounded-xl border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"
-              >
-                {isRtl ? "إلغاء" : "Cancel"}
-              </button>
-              <button
-                type="button"
-                onClick={handleCreateSettlement}
-                disabled={isPending}
-                className="rounded-xl bg-[#942E3A] px-5 py-2 text-xs font-bold text-white hover:bg-[#7A242F] disabled:opacity-50"
-              >
-                {isPending ? (isRtl ? "جارٍ الحفظ والترحييل..." : "Locking...") : (isRtl ? "تأكيد وإتمام تسوية الأسبوع" : "Confirm & Lock Settlement")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

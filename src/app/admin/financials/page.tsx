@@ -267,29 +267,42 @@ export default async function FinancialsPage({
   const profitMargin = totalSales > 0 ? Math.round((netProfit / totalSales) * 100) : 0;
   const grossMarginPct = totalSales > 0 ? Math.round((grossProfit / totalSales) * 100) : 0;
 
-  // 5. Payment Accounts Liquidity
-  let cashSales = 0;
-  let instapaySales = 0;
-  let walletSales = 0;
+  const totalPurchaseInvoicesAmount = purchaseInvoicesRaw.reduce(
+    (sum, pi) => sum + Number(pi.total || 0),
+    0,
+  );
 
-  activeOrders.forEach((o) => {
-    const method = (o.paymentMethod || "cod").toLowerCase();
-    const val = getOrderProductSales(o);
-    if (method.includes("instapay") || method.includes("card") || method.includes("visa")) {
-      instapaySales += val;
-    } else if (method.includes("wallet") || method.includes("vodafone") || method.includes("cash_app")) {
-      walletSales += val;
-    } else {
-      // COD Cash on Delivery enters available cash treasury only after delivery.
-      if (o.status === "delivered") {
-        cashSales += val;
-      }
-    }
-  });
+  const incomeByAccount = expensesInRange.reduce(
+    (acc, exp) => {
+      if ((exp.type || "expense") !== "income") return acc;
+      const acct = exp.paymentAccount || "cash";
+      acc[acct] = (acc[acct] || 0) + Number(exp.amount || 0);
+      return acc;
+    },
+    { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>
+  );
 
-  const cashOnHand = Math.max(0, cashSales - expensesByAccount.cash + transferAdjustments.cash);
-  const instapayVisa = Math.max(0, instapaySales - expensesByAccount.instapay_visa + transferAdjustments.instapay_visa);
-  const wallet = Math.max(0, walletSales - expensesByAccount.wallet + transferAdjustments.wallet);
+  // 5. Payment Accounts Liquidity (all sales & purchase invoices flow through Cash unless transferred)
+  const cashSales = totalSales;
+  const instapaySales = 0;
+  const walletSales = 0;
+
+  const cashOnHand =
+    cashSales +
+    incomeByAccount.cash -
+    expensesByAccount.cash -
+    totalPurchaseInvoicesAmount +
+    transferAdjustments.cash;
+  const instapayVisa =
+    instapaySales +
+    incomeByAccount.instapay_visa -
+    expensesByAccount.instapay_visa +
+    transferAdjustments.instapay_visa;
+  const wallet =
+    walletSales +
+    incomeByAccount.wallet -
+    expensesByAccount.wallet +
+    transferAdjustments.wallet;
   const totalLiquidity = cashOnHand + instapayVisa + wallet;
 
 
@@ -334,17 +347,7 @@ export default async function FinancialsPage({
 
   const projectedProfit = Math.max(0, stockRetailValue - stockWholesaleValue);
 
-  // 7. Fetch Weekly Settlements
-  let settlementsRaw: any[] = [];
-  try {
-    settlementsRaw = await (prisma as any).weeklySettlement.findMany({
-      orderBy: { createdAt: "desc" },
-    });
-  } catch (e) {
-    console.error("WeeklySettlement query error:", e);
-  }
-
-  // 8. Order Profitability List
+  // 7. Order Profitability List
   const ordersProfit = allActiveOrders.map((o) => {
     let itemCosts = 0;
     o.items.forEach((item) => {
@@ -396,7 +399,7 @@ export default async function FinancialsPage({
         deliveredOrdersCount: deliveredOrders.length,
         allOrdersCount: activeOrders.length,
         avgOrderValue: activeOrders.length > 0 ? Math.round(totalSales / activeOrders.length) : 0,
-        avgProfitPerOrder: activeOrders.length > 0 ? Math.round(netProfit / activeOrders.length) : 0,
+        avgProfitPerOrder: activeOrders.length > 0 ? Math.round(grossProfit / activeOrders.length) : 0,
       }}
       inventoryStats={{
         totalItemsInStock,
@@ -449,23 +452,20 @@ export default async function FinancialsPage({
         date: t.date.toISOString(),
       }))}
 
-      settlements={settlementsRaw.map((s) => ({
-        id: s.id,
-        settlementNumber: s.settlementNumber,
-        startDate: s.startDate.toISOString(),
-        endDate: s.endDate.toISOString(),
-        totalSales: Number(s.totalSales),
-        totalCOGS: Number(s.totalCOGS),
-        totalExpenses: Number(s.totalExpenses),
-        netProfit: Number(s.netProfit),
-        cashTransferred: Number(s.cashTransferred),
-        instapayTransferred: Number(s.instapayTransferred),
-        walletTransferred: Number(s.walletTransferred),
-        notes: s.notes || null,
-        status: s.status,
-        createdAt: s.createdAt.toISOString(),
-      }))}
       ordersProfit={ordersProfit}
+      allOrdersSummary={allOrders.map((o) => ({
+        status: o.status,
+        subtotalPrice: Number(o.subtotalPrice || 0),
+        discountAmount: Number(o.discountAmount || 0),
+        createdAt: o.createdAt.toISOString(),
+      }))}
+      purchaseInvoicesSummary={purchaseInvoicesRaw.map((pi) => ({
+        invoiceDate: pi.invoiceDate.toISOString(),
+        subtotal: Number(pi.subtotal || 0),
+        shippingCost: Number(pi.shippingCost || 0),
+        discount: Number(pi.discount || 0),
+        total: Number(pi.total || 0),
+      }))}
     />
   );
 }

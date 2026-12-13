@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Building2, FileText, Mail, MapPin, Phone, Plus, Trash2, X } from "lucide-react";
+import { Building2, Edit3, FileText, Mail, MapPin, Phone, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { createSupplierAction, deleteSupplierAction } from "@/app/admin/suppliers/actions";
 import SafeActionForm from "@/components/SafeActionForm";
@@ -222,37 +222,47 @@ function InvoiceGrid({ invoices }: { invoices: InvoiceCard[] }) {
   return (
     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3">
       {invoices.map((invoice) => (
-        <Link
+        <div
           key={invoice.id}
-          href={`/admin/suppliers/invoices/${invoice.id}`}
-          className="rounded-2xl border border-[#942E3A]/10 bg-white p-3.5 shadow-xs transition hover:border-[#D8B46A]/60 sm:rounded-3xl sm:p-5"
+          className="rounded-2xl border border-[#942E3A]/10 bg-white p-3.5 shadow-xs transition hover:border-[#D8B46A]/60 sm:rounded-3xl sm:p-5 flex flex-col justify-between"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fff7df] text-[#942E3A] sm:h-11 sm:w-11 sm:rounded-2xl">
-              <FileText className="h-4 w-4 sm:h-5 sm:w-5" />
+          <Link href={`/admin/suppliers/invoices/${invoice.id}`} className="block">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fff7df] text-[#942E3A] sm:h-11 sm:w-11 sm:rounded-2xl">
+                <FileText className="h-4 w-4 sm:h-5 sm:w-5" />
+              </div>
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[8px] font-bold text-emerald-700 sm:px-2.5 sm:py-1 sm:text-[9px]">
+                {isRtl ? "مدفوعة" : "Paid"}
+              </span>
             </div>
-            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[8px] font-bold text-emerald-700 sm:px-2.5 sm:py-1 sm:text-[9px]">
-              {isRtl ? "مدفوعة" : "Paid"}
-            </span>
+
+            <p className="mt-3 text-[9px] font-bold uppercase tracking-[0.18em] text-[#D8B46A] truncate sm:mt-5 sm:text-[10px]">
+              {invoice.invoiceNumber}
+            </p>
+
+            <h2 className="mt-0.5 font-playfair text-sm font-bold text-[#942E3A] truncate sm:mt-1 sm:text-xl">
+              {invoice.supplierName}
+            </h2>
+
+            <p className="mt-1 text-[10px] text-[#6B1F2A]/60 truncate sm:mt-2 sm:text-xs">
+              <span>{formatDate(invoice.invoiceDate)}</span> · {formatNumber(invoice.itemCount)} {isRtl ? "صنف" : "items"}
+            </p>
+          </Link>
+
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#942E3A]/10 pt-2.5 sm:mt-5 sm:pt-4">
+            <div>
+              <span className="block text-[9px] uppercase tracking-wide text-[#6B1F2A]/50 sm:text-[10px]">{isRtl ? "الإجمالي" : "Total"}</span>
+              <strong className="font-playfair text-base text-[#942E3A] sm:text-xl">{formatPrice(invoice.total)}</strong>
+            </div>
+            <Link
+              href={`/admin/suppliers/invoices/${invoice.id}?edit=1`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-3 py-1.5 text-[11px] font-bold text-[#942E3A] transition hover:bg-[#942E3A] hover:text-white"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              <span>{isRtl ? "تعديل" : "Edit"}</span>
+            </Link>
           </div>
-
-          <p className="mt-3 text-[9px] font-bold uppercase tracking-[0.18em] text-[#D8B46A] truncate sm:mt-5 sm:text-[10px]">
-            {invoice.invoiceNumber}
-          </p>
-
-          <h2 className="mt-0.5 font-playfair text-sm font-bold text-[#942E3A] truncate sm:mt-1 sm:text-xl">
-            {invoice.supplierName}
-          </h2>
-
-          <p className="mt-1 text-[10px] text-[#6B1F2A]/60 truncate sm:mt-2 sm:text-xs">
-            <span>{formatDate(invoice.invoiceDate)}</span> · {formatNumber(invoice.itemCount)} {isRtl ? "صنف" : "items"}
-          </p>
-
-          <div className="mt-3 flex items-end justify-between border-t border-[#942E3A]/10 pt-2.5 sm:mt-5 sm:pt-4">
-            <span className="text-[9px] uppercase tracking-wide text-[#6B1F2A]/50 sm:text-[10px]">{isRtl ? "الإجمالي" : "Total"}</span>
-            <strong className="font-playfair text-base text-[#942E3A] sm:text-xl">{formatPrice(invoice.total)}</strong>
-          </div>
-        </Link>
+        </div>
       ))}
     </div>
   );

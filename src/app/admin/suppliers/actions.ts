@@ -283,3 +283,154 @@ export async function createPurchaseInvoiceAction(formData: FormData) {
   revalidatePath("/shop");
   redirect(`/admin/suppliers/invoices/${invoice.id}`);
 }
+
+export async function updatePurchaseInvoiceAction(data: {
+  invoiceId: string;
+  supplierId: string;
+  invoiceDate: string;
+  reference: string | null;
+  notes: string | null;
+  shippingCost: number;
+  discount: number;
+  items: Array<{
+    id: string;
+    quantity: number;
+    wholesalePrice: number;
+    retailPrice: number;
+  }>;
+}) {
+  await requireAdmin();
+
+  const invoiceId = String(data.invoiceId || "").trim();
+  const supplierId = String(data.supplierId || "").trim();
+  const invoiceDate = new Date(String(data.invoiceDate || ""));
+  const shippingCost = Number(data.shippingCost || 0);
+  const discount = Number(data.discount || 0);
+
+  if (!invoiceId || !supplierId || Number.isNaN(invoiceDate.getTime())) {
+    throw new Error("بيانات الفاتورة الأساسية غير مكتملة.");
+  }
+  if (!Number.isFinite(shippingCost) || shippingCost < 0 || !Number.isFinite(discount) || discount < 0) {
+    throw new Error("قيمة الشحن والخصم يجب أن تكون أرقاماً صحيحة.");
+  }
+  if (!Array.isArray(data.items) || data.items.length === 0) {
+    throw new Error("يجب أن تحتوي الفاتورة على صنف واحد على الأقل.");
+  }
+  if (
+    data.items.some(
+      (item) =>
+        !item.id ||
+        !Number.isInteger(Number(item.quantity)) ||
+        Number(item.quantity) < 1 ||
+        !Number.isFinite(Number(item.wholesalePrice)) ||
+        Number(item.wholesalePrice) < 0 ||
+        !Number.isFinite(Number(item.retailPrice)) ||
+        Number(item.retailPrice) < 0,
+    )
+  ) {
+    throw new Error("تأكد من صحة الكميات والأسعار في جميع البنود.");
+  }
+
+  const supplier = await prisma.supplier.findUnique({ where: { id: supplierId } });
+  if (!supplier) throw new Error("المورد المحدد غير موجود.");
+
+  const existing = await prisma.purchaseInvoice.findUnique({
+    where: { id: invoiceId },
+    include: { items: { include: { lot: true } } },
+  });
+  if (!existing) throw new Error("الفاتورة غير موجودة.");
+
+  const incomingById = new Map(data.items.map((item) => [item.id, item]));
+
+  await prisma.$transaction(async (tx) => {
+    for (const oldItem of existing.items) {
+      const incoming = incomingById.get(oldItem.id);
+      const lotRemaining = oldItem.lot?.remaining ?? oldItem.quantity;
+      const soldQty = Math.max(0, oldItem.quantity - lotRemaining);
+
+      if (!incoming) {
+        if (soldQty > 0) {
+          throw new Error("لا يمكن حذف صنف تم بيع جزء منه بالفعل من هذه الدفعة.");
+        }
+        await tx.productVariant.update({
+          where: { id: oldItem.variantId },
+          data: { stock: { decrement: oldItem.quantity } },
+        });
+        if (oldItem.lot) {
+          await tx.inventoryLot.delete({ where: { id: oldItem.lot.id } });
+        }
+        await tx.purchaseInvoiceItem.delete({ where: { id: oldItem.id } });
+        continue;
+      }
+
+      const newQty = Number(incoming.quantity);
+      const newWholesale = Number(incoming.wholesalePrice);
+      const newRetail = Number(incoming.retailPrice);
+
+      if (newQty < soldQty) {
+        throw new Error(`الكمية الجديدة لا يمكن أن تقل عن الكمية المباعة (${soldQty}).`);
+      }
+
+      const delta = newQty - oldItem.quantity;
+      if (delta !== 0) {
+        await tx.productVariant.update({
+          where: { id: oldItem.variantId },
+          data: { stock: { increment: delta } },
+        });
+      }
+
+      await tx.purchaseInvoiceItem.update({
+        where: { id: oldItem.id },
+        data: {
+          quantity: newQty,
+          wholesalePrice: newWholesale,
+          retailPrice: newRetail,
+          lineTotal: newQty * newWholesale,
+        },
+      });
+
+      if (oldItem.lot) {
+        await tx.inventoryLot.update({
+          where: { id: oldItem.lot.id },
+          data: {
+            quantity: newQty,
+            remaining: Math.max(0, lotRemaining + delta),
+            wholesalePrice: newWholesale,
+            retailPrice: newRetail,
+          },
+        });
+      }
+    }
+
+    const subtotal = data.items.reduce(
+      (sum, item) => sum + Number(item.quantity) * Number(item.wholesalePrice),
+      0,
+    );
+    const total = Math.max(0, subtotal + shippingCost - discount);
+
+    await tx.purchaseInvoice.update({
+      where: { id: invoiceId },
+      data: {
+        supplierId,
+        invoiceDate,
+        reference: data.reference?.trim() || null,
+        notes: data.notes?.trim() || null,
+        shippingCost,
+        discount,
+        subtotal,
+        total,
+        amountPaid: existing.status === "paid" ? total : existing.amountPaid,
+      },
+    });
+  }, { maxWait: 20000, timeout: 120000 });
+
+  revalidatePath("/admin/suppliers");
+  revalidatePath(`/admin/suppliers/${existing.supplierId}`);
+  revalidatePath(`/admin/suppliers/${supplierId}`);
+  revalidatePath(`/admin/suppliers/invoices/${invoiceId}`);
+  revalidatePath("/admin/financials");
+  revalidatePath("/admin/inventory");
+  revalidatePath("/admin/products");
+  revalidatePath("/shop");
+  return { success: true };
+}

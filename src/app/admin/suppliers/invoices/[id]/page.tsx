@@ -5,13 +5,26 @@ import AdminPurchaseInvoiceDetailsView from "@/components/AdminPurchaseInvoiceDe
 
 export const dynamic = "force-dynamic";
 
-export default async function PurchaseInvoiceDetailsPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PurchaseInvoiceDetailsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ edit?: string }>;
+}) {
   await requireAdmin();
   const { id } = await params;
-  const invoice = await prisma.purchaseInvoice.findUnique({
-    where: { id },
-    include: { supplier: true, items: { include: { product: true, variant: true, lot: true } } },
-  });
+  const { edit } = await searchParams;
+  const [invoice, suppliers] = await Promise.all([
+    prisma.purchaseInvoice.findUnique({
+      where: { id },
+      include: { supplier: true, items: { include: { product: true, variant: true, lot: true } } },
+    }),
+    prisma.supplier.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+  ]);
   if (!invoice) notFound();
 
   type InvoiceItem = (typeof invoice.items)[number];
@@ -25,10 +38,16 @@ export default async function PurchaseInvoiceDetailsPage({ params }: { params: P
 
   return (
     <AdminPurchaseInvoiceDetailsView
+      suppliers={suppliers}
+      initialEdit={edit === "1"}
       invoice={{
         id: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
         invoiceDate: invoice.invoiceDate.toISOString(),
+        reference: invoice.reference,
+        notes: invoice.notes,
+        shippingCost: Number(invoice.shippingCost),
+        discount: Number(invoice.discount),
         total: Number(invoice.total),
         supplier: {
           id: invoice.supplier.id,
