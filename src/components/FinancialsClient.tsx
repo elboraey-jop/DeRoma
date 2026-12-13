@@ -366,7 +366,7 @@ export default function FinancialsClient({
 
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [modalTransactionType, setModalTransactionType] = useState<"expense" | "income">("expense");
-  const [typeFilter, setTypeFilter] = useState<"all" | "expense" | "income">("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "expense" | "income" | "purchase">("all");
 
   const [isCategoryFilterDropdownOpen, setIsCategoryFilterDropdownOpen] = useState(false);
   const [modalCategory, setModalCategory] = useState("other");
@@ -592,7 +592,15 @@ export default function FinancialsClient({
   // Filtered Expenses & Income Transactions
   const filteredExpenses = ledgerTransactions.filter((exp) => {
     const expType = exp.type || "expense";
-    const matchesType = typeFilter === "all" || expType === typeFilter;
+    const isPurchase = exp.category === "purchase_invoice" || Boolean(exp.isPurchaseInvoice);
+    const matchesType =
+      typeFilter === "all"
+        ? true
+        : typeFilter === "purchase"
+          ? isPurchase
+          : typeFilter === "expense"
+            ? expType === "expense" && !isPurchase
+            : expType === "income";
     const matchesCategory = expenseCategoryFilter === "all" || exp.category === expenseCategoryFilter;
     const matchesSearch =
       exp.title.toLowerCase().includes(expenseSearch.toLowerCase()) ||
@@ -1759,7 +1767,7 @@ export default function FinancialsClient({
           </div>
 
           {/* Search, Type & Category Filter Toolbar */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between bg-white p-3 rounded-2xl border border-[#942E3A]/10 shadow-xs">
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between bg-white p-3 rounded-2xl border border-[#942E3A]/10 shadow-xs">
             <div className="relative flex-1">
               <Search className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-[#D8B46A] ${isRtl ? "right-3" : "left-3"}`} />
               <input
@@ -1771,57 +1779,66 @@ export default function FinancialsClient({
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto">
               {/* Type Filter */}
-              <div className="flex items-center gap-1 bg-[#FFF9EB] p-1 rounded-xl border border-[#D8B46A]/30 text-xs">
+              <div className="flex items-center gap-1 bg-[#FFF9EB] p-1 rounded-xl border border-[#D8B46A]/30 text-xs w-full sm:w-auto overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <button
                   type="button"
                   onClick={() => setTypeFilter("all")}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "all" ? "bg-[#942E3A] text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-[#942E3A]"}`}
+                  className={`flex-1 sm:flex-none whitespace-nowrap text-center px-2.5 py-1.5 sm:py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "all" ? "bg-[#942E3A] text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-[#942E3A]"}`}
                 >
                   {isRtl ? "الكل" : "All"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setTypeFilter("expense")}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "expense" ? "bg-rose-700 text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-rose-700"}`}
+                  className={`flex-1 sm:flex-none whitespace-nowrap text-center px-2.5 py-1.5 sm:py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "expense" ? "bg-rose-700 text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-rose-700"}`}
                 >
                   {isRtl ? "المصروفات" : "Expenses"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setTypeFilter("income")}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "income" ? "bg-emerald-700 text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-emerald-700"}`}
+                  className={`flex-1 sm:flex-none whitespace-nowrap text-center px-2.5 py-1.5 sm:py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "income" ? "bg-emerald-700 text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-emerald-700"}`}
                 >
                   {isRtl ? "الإيرادات" : "Income"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTypeFilter("purchase")}
+                  className={`flex-1 sm:flex-none whitespace-nowrap text-center px-2.5 py-1.5 sm:py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${typeFilter === "purchase" ? "bg-purple-700 text-white shadow-xs" : "text-[#6B1F2A]/70 hover:text-purple-700"}`}
+                >
+                  {isRtl ? "فواتير البضاعة" : "Purchase Invoices"}
                 </button>
               </div>
 
               {/* Custom Styled Category Filter Dropdown */}
-              <div className={`relative ${isCategoryFilterDropdownOpen ? "z-50" : ""}`}>
+              <div className={`relative w-full sm:w-auto ${isCategoryFilterDropdownOpen ? "z-50" : ""}`}>
                 <button
                   type="button"
                   onClick={() => setIsCategoryFilterDropdownOpen(!isCategoryFilterDropdownOpen)}
-                  className="flex items-center gap-2 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-3.5 py-1.5 text-xs font-bold text-[#942E3A] hover:border-[#942E3A] transition cursor-pointer shadow-xs"
+                  className="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-2 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-3.5 py-2 sm:py-1.5 text-xs font-bold text-[#942E3A] hover:border-[#942E3A] transition cursor-pointer shadow-xs"
                 >
-                  <SlidersHorizontal className="h-4 w-4 text-[#D8B46A]" />
-                  <span>
-                    {expenseCategoryFilter === "all"
-                      ? (isRtl ? "كل الفئات" : "All Categories")
-                      : (isRtl
-                        ? (expenseCategoryFilter === "capital" ? "رأس مال / استثمارات"
-                          : expenseCategoryFilter === "external_profit" ? "أرباح خارجية"
-                          : expenseCategoryFilter === "supplier_refund" ? "استرداد ومرتجعات توريد"
-                          : expenseCategoryFilter === "other_income" ? "إيرادات أخرى"
-                          : expenseCategoryFilter === "marketing" ? "التسويق والإعلانات"
-                          : expenseCategoryFilter === "shipping_ops" ? "اللوجستيات والشحن"
-                          : expenseCategoryFilter === "packaging" ? "الحقائب والتغليف"
-                          : expenseCategoryFilter === "utilities" ? "الخدمات والمرافق"
-                          : expenseCategoryFilter === "salaries" ? "الرواتب والعمولات"
-                          : expenseCategoryFilter === "purchase_invoice" ? "فواتير الشراء والتوريد"
-                          : expenseCategoryFilter === "order_sales" ? "مبيعات الطلبات"
-                          : "مصروفات أخرى")
-                        : expenseCategoryFilter)}
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal className="h-4 w-4 text-[#D8B46A]" />
+                    <span>
+                      {expenseCategoryFilter === "all"
+                        ? (isRtl ? "كل الفئات" : "All Categories")
+                        : (isRtl
+                          ? (expenseCategoryFilter === "capital" ? "رأس مال / استثمارات"
+                            : expenseCategoryFilter === "external_profit" ? "أرباح خارجية"
+                            : expenseCategoryFilter === "supplier_refund" ? "استرداد ومرتجعات توريد"
+                            : expenseCategoryFilter === "other_income" ? "إيرادات أخرى"
+                            : expenseCategoryFilter === "marketing" ? "التسويق والإعلانات"
+                            : expenseCategoryFilter === "shipping_ops" ? "اللوجستيات والشحن"
+                            : expenseCategoryFilter === "packaging" ? "الحقائب والتغليف"
+                            : expenseCategoryFilter === "utilities" ? "الخدمات والمرافق"
+                            : expenseCategoryFilter === "salaries" ? "الرواتب والعمولات"
+                            : expenseCategoryFilter === "purchase_invoice" ? "فواتير الشراء والتوريد"
+                            : expenseCategoryFilter === "order_sales" ? "مبيعات الطلبات"
+                            : "مصروفات أخرى")
+                          : expenseCategoryFilter)}
+                    </span>
                   </span>
                   <ChevronDown className={`h-4 w-4 text-[#D8B46A] transition-transform ${isCategoryFilterDropdownOpen ? "rotate-180" : ""}`} />
                 </button>
@@ -1832,7 +1849,7 @@ export default function FinancialsClient({
                       className="fixed inset-0 z-40"
                       onClick={() => setIsCategoryFilterDropdownOpen(false)}
                     />
-                    <div className={`absolute ${isRtl ? "left-0 right-auto" : "right-0 left-auto"} top-full mt-2 z-[100] w-64 rounded-2xl border border-[#942E3A]/15 bg-white p-2 shadow-2xl space-y-1.5 text-xs animate-in fade-in zoom-in-95 duration-150`}>
+                    <div className={`absolute ${isRtl ? "left-0 right-auto" : "right-0 left-auto"} top-full mt-2 z-[100] w-full sm:w-64 rounded-2xl border border-[#942E3A]/15 bg-white p-2 shadow-2xl space-y-1.5 text-xs animate-in fade-in zoom-in-95 duration-150`}>
                       {/* All Option */}
                       <button
                         type="button"
