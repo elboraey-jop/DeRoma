@@ -1398,19 +1398,13 @@ export default function FinancialsClient({
                 </div>
 
                 {/* 3. COGS */}
-                <div className="p-4 sm:px-5 space-y-2">
+                <div className="p-4 sm:px-5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#942E3A] text-[10px] font-black text-white">3</span>
                       <span className="font-extrabold text-[#942E3A] text-[13px]">{isRtl ? "تكلفة المبيعات (الفعلية)" : "Cost of Sales (Actual COGS)"}</span>
                     </div>
                     <strong className="font-playfair text-sm font-black text-[#942E3A] tabular-nums">{formatCurrency(summary.totalCOGS)}</strong>
-                  </div>
-                  <div className="space-y-1 text-[11px] ps-7">
-                    <div className="flex justify-between text-[#6B1F2A]/80">
-                      <span>{isRtl ? "جملة المنتجات المباعة في الطلبات المسلمة" : "Wholesale cost of delivered orders"}</span>
-                      <span className="font-semibold tabular-nums">{formatCurrency(summary.totalCOGS)}</span>
-                    </div>
                   </div>
                 </div>
 
