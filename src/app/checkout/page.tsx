@@ -31,6 +31,12 @@ import {
   ShippingZoneData,
 } from "@/lib/shippingHelper";
 import {
+  GOVERNORATES as LOCATION_GOVERNORATES,
+  CENTERS_BY_GOVERNORATE,
+  getGovernorateAr,
+  getCenterAr,
+} from "@/lib/locations";
+import {
   trackAddPaymentInfo,
   trackAddShippingInfo,
   trackBeginCheckout,
@@ -48,92 +54,19 @@ interface GovItem {
   fee: number;
 }
 
-const LEGACY_GOVERNORATES: GovItem[] = [
-  { en: "Cairo", ar: "القاهرة", fee: 50 },
-  { en: "Giza", ar: "الجيزة", fee: 50 },
-  { en: "Alexandria", ar: "الإسكندرية", fee: 60 },
-  { en: "Qalyubia", ar: "القليوبية", fee: 70 },
-  { en: "Sharqia", ar: "الشرقية", fee: 70 },
-  { en: "Dakahlia", ar: "الدقهلية", fee: 70 },
-  { en: "Monufia", ar: "المنوفية", fee: 70 },
-  { en: "Gharbia", ar: "الغربية", fee: 70 },
-  { en: "Kafr El Sheikh", ar: "كفر الشيخ", fee: 70 },
-  { en: "Damietta", ar: "دمياط", fee: 70 },
-  { en: "Port Said", ar: "بورسعيد", fee: 70 },
-  { en: "Ismailia", ar: "الإسماعيلية", fee: 70 },
-  { en: "Suez", ar: "السويس", fee: 70 },
-  { en: "Fayoum", ar: "الفيوم", fee: 90 },
-  { en: "Beni Suef", ar: "بني سويف", fee: 90 },
-  { en: "Minya", ar: "المنيا", fee: 90 },
-  { en: "Asyut", ar: "أسيوط", fee: 90 },
-  { en: "Sohag", ar: "سوهاج", fee: 90 },
-  { en: "Qena", ar: "قنا", fee: 90 },
-  { en: "Luxor", ar: "الأقصر", fee: 90 },
-  { en: "Aswan", ar: "أسوان", fee: 90 },
-  { en: "Red Sea", ar: "البحر الأحمر", fee: 120 },
-  { en: "New Valley", ar: "الوادي الجديد", fee: 120 },
-  { en: "Matrouh", ar: "مطروح", fee: 120 },
-  { en: "North Sinai", ar: "شمال سيناء", fee: 120 },
-  { en: "South Sinai", ar: "جنوب سيناء", fee: 120 },
-];
-
-const GOVERNORATES: GovItem[] = [
-  { en: "Cairo", ar: "القاهرة", fee: 50 },
-  { en: "Giza", ar: "الجيزة", fee: 50 },
-  { en: "Alexandria", ar: "الإسكندرية", fee: 60 },
-  { en: "Qalyubia", ar: "القليوبية", fee: 70 },
-  { en: "Sharqia", ar: "الشرقية", fee: 70 },
-  { en: "Dakahlia", ar: "الدقهلية", fee: 70 },
-  { en: "Monufia", ar: "المنوفية", fee: 70 },
-  { en: "Gharbia", ar: "الغربية", fee: 70 },
-  { en: "Kafr El Sheikh", ar: "كفر الشيخ", fee: 70 },
-  { en: "Damietta", ar: "دمياط", fee: 70 },
-  { en: "Port Said", ar: "بورسعيد", fee: 70 },
-  { en: "Ismailia", ar: "الإسماعيلية", fee: 70 },
-  { en: "Suez", ar: "السويس", fee: 70 },
-  { en: "Fayoum", ar: "الفيوم", fee: 90 },
-  { en: "Beni Suef", ar: "بني سويف", fee: 90 },
-  { en: "Minya", ar: "المنيا", fee: 90 },
-  { en: "Asyut", ar: "أسيوط", fee: 90 },
-  { en: "Sohag", ar: "سوهاج", fee: 90 },
-  { en: "Qena", ar: "قنا", fee: 90 },
-  { en: "Luxor", ar: "الأقصر", fee: 90 },
-  { en: "Aswan", ar: "أسوان", fee: 90 },
-  { en: "Red Sea", ar: "البحر الأحمر", fee: 120 },
-  { en: "New Valley", ar: "الوادي الجديد", fee: 120 },
-  { en: "Matrouh", ar: "مطروح", fee: 120 },
-  { en: "North Sinai", ar: "شمال سيناء", fee: 120 },
-  { en: "South Sinai", ar: "جنوب سيناء", fee: 120 },
-];
-
-const CENTERS_BY_GOVERNORATE: Record<string, string[]> = {
-  Cairo: ["Cairo", "Heliopolis", "Nasr City", "New Cairo", "Maadi", "Mokattam", "Shubra", "Ain Shams", "El Marg", "Dar El Salam", "Al Salam City"],
-  Giza: ["Giza", "6th of October", "Sheikh Zayed", "Abu El Nomros", "Al Ayyat", "Al Badrasheen", "Al Hawamidya", "Al Saf", "Atfih", "Awsim", "Kerdasa", "Manshiyat Al Qanater", "Warrak"],
-  Alexandria: ["Alexandria", "Borg El Arab"],
-  Qalyubia: ["Banha", "Kafr Shukr", "Qalyub", "Al Khanka", "Shubra El Kheima", "Shibin El Qanater", "Toukh", "Qaha"],
-  Sharqia: ["Zagazig", "Abu Hammad", "Abu Kabir", "Al Ibrahimiyah", "Belbeis", "Deyerb Negm", "Faqous", "Hihya", "Kafr Saqr", "Minya Al Qamh", "Mashtoul El Souq", "El Qurein", "10th of Ramadan"],
-  Dakahlia: ["Mansoura", "Aga", "Bilqas", "Dekernes", "El Gamalia", "Manzala", "Mit Ghamr", "Mit Salsil", "Nabaroh", "Sherbin", "Talkha", "Temay El Amdeed", "El Senbellawein", "Bani Ubaid"],
-  Monufia: ["Shibin El Kom", "Ashmoun", "El Bagour", "El Shohada", "Menouf", "Quesna", "Sadat", "Tala", "Berket El Sabe"],
-  Gharbia: ["Tanta", "Kafr El Zayat", "El Mahalla El Kubra", "Basyoun", "Zefta", "Samanoud", "Santa", "Qutour"],
-  "Kafr El Sheikh": ["Kafr El Sheikh", "Baltim", "El Burullus", "Desouk", "El Hamoul", "Metoubes", "Qallin", "Sidi Salem", "Fouh", "El Riyad"],
-  Damietta: ["Damietta", "Faraskour", "Kafr Saad", "Kafr El Battikh", "Zarqa", "Ras El Bar"],
-  "Port Said": ["Port Said", "Port Fouad"],
-  Ismailia: ["Ismailia", "Fayed", "Qantara East", "Qantara West", "Tell El Kebir", "Abu Suwir", "El Qassasin"],
-  Suez: ["Suez", "Ain Sokhna", "Ataka"],
-  Fayoum: ["Fayoum", "Ibshway", "Itsa", "Sinnuris", "Tamiya", "Youssef El Seddik"],
-  "Beni Suef": ["Beni Suef", "Al Wasta", "Nasser", "Ihnasia", "Biba", "Sumusta", "El Fashn"],
-  Minya: ["Minya", "Abu Qurqas", "Beni Mazar", "Deir Mawas", "Maghagha", "Mallawi", "Matai", "Samalut", "Adwa"],
-  Asyut: ["Asyut", "Abnoub", "Abu Tig", "Al Badari", "Al Qusiya", "Dairut", "Manfalut", "Sahel Selim", "Sedfa", "El Ghanayem"],
-  Sohag: ["Sohag", "Akhmim", "Al Baliana", "Al Maragha", "Al Munshah", "Dar El Salam", "Girga", "Juhayna", "Sakulta", "Tahta", "Tima"],
-  Qena: ["Qena", "Abu Tesht", "Deshna", "Farshout", "Nag Hammadi", "Naqada", "Qift", "Qus", "El Waqf"],
-  Luxor: ["Luxor", "Esna", "Armant", "El Tod", "El Qurna"],
-  Aswan: ["Aswan", "Abu Simbel", "Daraw", "Edfu", "Kom Ombo", "Nasr El Nuba"],
-  "Red Sea": ["Hurghada", "Safaga", "El Quseir", "Marsa Alam", "Ras Gharib", "Shalateen"],
-  "New Valley": ["Kharga", "Dakhla", "Farafra", "Baris", "Balat"],
-  Matrouh: ["Marsa Matrouh", "El Hammam", "El Alamein", "El Dabaa", "Sidi Barrani", "Sallum", "Siwa", "Nagila"],
-  "North Sinai": ["Al Arish", "Bir El Abd", "Sheikh Zuweid", "Rafah", "Al Hasana", "Nakhl"],
-  "South Sinai": ["Tor Sinai", "Sharm El Sheikh", "Dahab", "Nuweiba", "Taba", "Saint Catherine", "Abu Rudeis", "Abu Zenima", "Ras Sidr"],
+const DEFAULT_GOV_FEE = (gov: string): number => {
+  if (gov === "Cairo" || gov === "Giza") return 50;
+  if (gov === "Alexandria") return 60;
+  if (["Fayoum", "Beni Suef", "Minya", "Asyut", "Sohag", "Qena", "Luxor", "Aswan"].includes(gov)) return 90;
+  if (["Red Sea", "New Valley", "Matrouh", "North Sinai", "South Sinai"].includes(gov)) return 120;
+  return 70;
 };
+
+const GOVERNORATES: GovItem[] = LOCATION_GOVERNORATES.map((en) => ({
+  en,
+  ar: getGovernorateAr(en),
+  fee: DEFAULT_GOV_FEE(en),
+}));
 
 const inputClass =
   "mt-2 h-12 w-full rounded-xl border border-[#eadfd6] bg-[#fffdfa] px-4 text-sm text-[#481827] outline-none transition placeholder:text-[#a99ca0] focus:border-[#942e3a] focus:ring-4 focus:ring-[#942e3a]/10";
@@ -307,13 +240,15 @@ export default function CheckoutPage() {
       ? adminShippingFeeFor(selectedGovEn)
       : activeGov?.fee ?? 0
     : 0;
-  const filteredGovernorates = governorates.filter((gov) =>
-    gov.en.toLowerCase().includes(govSearch.trim().toLowerCase())
-  );
+  const filteredGovernorates = governorates.filter((gov) => {
+    const q = govSearch.trim().toLowerCase();
+    return gov.ar.includes(q) || gov.en.toLowerCase().includes(q);
+  });
   const availableCenters = selectedGovEn ? CENTERS_BY_GOVERNORATE[selectedGovEn] || [] : [];
-  const filteredCenters = availableCenters.filter((center) =>
-    center.toLowerCase().includes(centerSearch.trim().toLowerCase())
-  );
+  const filteredCenters = availableCenters.filter((center) => {
+    const q = centerSearch.trim().toLowerCase();
+    return getCenterAr(center).includes(q) || center.toLowerCase().includes(q);
+  });
   const isFreeShippingUnlocked = Boolean(
     promoIsFreeShipping ||
       (adminShippingData.settings?.freeShippingEnabled &&
@@ -667,7 +602,7 @@ export default function CheckoutPage() {
                     }}
                     className={`${getFieldClass(fieldErrors.governorate)} flex min-w-0 items-center justify-between overflow-hidden text-left rtl:text-right ${selectedGovEn ? "text-[#481827]" : "text-[#a99ca0]"}`}
                   >
-                    <span>{selectedGovEn ? <span>{selectedGovEn} · {isFreeShippingUnlocked ? <span className="font-bold text-emerald-700">{t("checkout.free")}</span> : formatPrice(activeGov?.fee || 50)}</span> : (isFreeShippingUnlocked ? <span>{t("checkout.selectGovernorate")} (<span className="font-bold text-emerald-700">{t("checkout.free")}</span>)</span> : t("checkout.selectGovernorate"))}</span>
+                    <span>{selectedGovEn ? <span>{getGovernorateAr(selectedGovEn)} · {isFreeShippingUnlocked ? <span className="font-bold text-emerald-700">{t("checkout.free")}</span> : formatPrice(activeGov?.fee || 50)}</span> : (isFreeShippingUnlocked ? <span>{t("checkout.selectGovernorate")} (<span className="font-bold text-emerald-700">{t("checkout.free")}</span>)</span> : t("checkout.selectGovernorate"))}</span>
                     <ChevronDown className={`h-4 w-4 shrink-0 text-[#942e3a] transition-transform ${isGovMenuOpen ? "rotate-180" : ""}`} />
                   </button>
                   {fieldErrors.governorate && <p className="mt-1.5 text-xs font-bold text-rose-600">{fieldErrors.governorate}</p>}
@@ -698,7 +633,7 @@ export default function CheckoutPage() {
                       {!govSearch && <button type="button" role="option" aria-selected={!selectedGovEn} onClick={() => { setSelectedGovEn(""); setCity(""); setIsGovMenuOpen(false); setGovSearch(""); }} className={`w-full rounded-xl px-3 py-3 text-left rtl:text-right text-sm transition ${!selectedGovEn ? "bg-[#942e3a] text-white" : "text-[#806e73] hover:bg-[#fff5e8] hover:text-[#942e3a]"}`}>{t("checkout.selectGovernorate")}</button>}
                       {filteredGovernorates.map((gov) => {
                         const isSelected = gov.en === selectedGovEn;
-                        const displayName = gov.en;
+                        const displayName = gov.ar;
                         return <button key={gov.en} type="button" role="option" aria-selected={isSelected} onClick={() => { setSelectedGovEn(gov.en); setCity(""); setCenterSearch(""); setIsGovMenuOpen(false); setGovSearch(""); }} className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left rtl:text-right text-sm transition ${isSelected ? "bg-[#942e3a] font-bold text-white" : "text-[#481827] hover:bg-[#fff5e8] hover:text-[#942e3a]"}`}><span>{displayName}</span><span className={`shrink-0 text-xs ${isSelected ? (isFreeShippingUnlocked ? "text-emerald-200 font-bold" : "text-[#fffaf0]/80") : (isFreeShippingUnlocked ? "text-emerald-600 font-bold" : "text-[#b8934a]")}`}>{isFreeShippingUnlocked ? t("checkout.free") : formatPrice(gov.fee)}</span></button>;
                       })}
                     </div>
@@ -717,7 +652,7 @@ export default function CheckoutPage() {
                     }}
                     className={`${getFieldClass(fieldErrors.city)} flex min-w-0 items-center justify-between overflow-hidden text-left rtl:text-right ${city ? "text-[#481827]" : "text-[#a99ca0]"} disabled:cursor-not-allowed disabled:bg-[#f8f3ed] disabled:opacity-70`}
                   >
-                    <span>{city || (selectedGovEn ? t("checkout.selectCity") : t("checkout.selectGovernorate"))}</span>
+                    <span>{city ? getCenterAr(city) : (selectedGovEn ? t("checkout.selectCity") : t("checkout.selectGovernorate"))}</span>
                     <ChevronDown className={`h-4 w-4 shrink-0 text-[#942e3a] transition-transform ${isCenterMenuOpen ? "rotate-180" : ""}`} />
                   </button>
                   {fieldErrors.city && <p className="mt-1.5 text-xs font-bold text-rose-600">{fieldErrors.city}</p>}
@@ -737,7 +672,7 @@ export default function CheckoutPage() {
                           <input type="search" value={centerSearch} onChange={(event) => setCenterSearch(event.target.value)} onClick={(event) => event.stopPropagation()} placeholder={t("nav.searchAction")} aria-label={isArabic ? "البحث عن المدن والمراكز" : "Search cities and centers"} className="h-11 w-full rounded-xl border border-[#eadfd6] bg-[#fffaf0] pl-9 pr-3 rtl:pl-3 rtl:pr-9 text-sm text-[#481827] outline-none placeholder:text-[#a99ca0] focus:border-[#942e3a] focus:ring-2 focus:ring-[#942e3a]/10" />
                         </div>
                       </div>
-                      {filteredCenters.map((c) => <button key={c} type="button" role="option" aria-selected={c === city} onClick={() => { setCity(c); setIsCenterMenuOpen(false); setCenterSearch(""); }} className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left rtl:text-right text-sm transition ${c === city ? "bg-[#942e3a] font-bold text-white" : "text-[#481827] hover:bg-[#fff5e8] hover:text-[#942e3a]"}`}><span>{c}</span><span className={`shrink-0 text-xs ${c === city ? "text-[#fffaf0]/80" : "text-[#b8934a]"}`}>{isFreeShippingUnlocked ? t("checkout.free") : formatPrice(cityShippingFee(c))}</span></button>)}
+                      {filteredCenters.map((c) => <button key={c} type="button" role="option" aria-selected={c === city} onClick={() => { setCity(c); setIsCenterMenuOpen(false); setCenterSearch(""); }} className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left rtl:text-right text-sm transition ${c === city ? "bg-[#942e3a] font-bold text-white" : "text-[#481827] hover:bg-[#fff5e8] hover:text-[#942e3a]"}`}><span>{getCenterAr(c)}</span><span className={`shrink-0 text-xs ${c === city ? "text-[#fffaf0]/80" : "text-[#b8934a]"}`}>{isFreeShippingUnlocked ? t("checkout.free") : formatPrice(cityShippingFee(c))}</span></button>)}
                     </div>
                   )}
                 </div>

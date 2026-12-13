@@ -20,6 +20,7 @@ const GOV_ALIASES: Record<string, string[]> = {
   qalyubia: ["qalyubia", "القليوبية", "القليوبيه"],
   sharqia: ["sharqia", "الشرقية", "الشرقيه"],
   dakahlia: ["dakahlia", "الدقهلية", "الدقهليه"],
+  beheira: ["beheira", "el beheira", "البحيرة", "البحيره"],
   monufia: ["monufia", "المنوفية", "المنوفيه"],
   gharbia: ["gharbia", "الغربية", "الغربيه"],
   "kafr el sheikh": ["kafr el sheikh", "كفر الشيخ"],
