@@ -22,6 +22,14 @@ import { useStoreI18n } from "@/providers/StoreI18nContext";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { sortProductsByAvailableSizes } from "@/lib/productSorting";
 
+function withBannerVersion(url?: string): string | undefined {
+  if (!url) return url;
+  if (url.startsWith("/banners/") && !url.includes("?")) {
+    return `${url}?v=2`;
+  }
+  return url;
+}
+
 export type HomeReviewItem = {
   id?: string;
   brand: string;
@@ -342,8 +350,8 @@ export default function HomeClient({
       <div className="hidden" aria-hidden="true">
         {heroCards.map((card) => (
           <picture key={card.id}>
-            <source media="(max-width: 639px)" srcSet={card.mobileImage} />
-            <img src={card.image} alt="preload" />
+            <source media="(max-width: 639px)" srcSet={withBannerVersion(card.mobileImage)} />
+            <img src={withBannerVersion(card.image)} alt="preload" />
           </picture>
         ))}
       </div>
@@ -377,17 +385,18 @@ export default function HomeClient({
                 {/* Responsive artwork supplied by DeRoma */}
                 <picture className="absolute inset-0 z-10 block h-full w-full bg-white">
                   {currentCard.mobileImage && (
-                    <source media="(max-width: 639px)" srcSet={currentCard.mobileImage} />
+                    <source media="(max-width: 639px)" srcSet={withBannerVersion(currentCard.mobileImage)} />
                   )}
                   <img
-                    src={currentCard.image || "/banners/hero-1-desktop.webp"}
+                    src={withBannerVersion(currentCard.image || "/banners/hero-1-desktop.webp")}
                     alt={currentCard.title || "DeRoma Banner"}
                     className="h-full w-full select-none object-cover"
                     draggable={false}
                     onError={(e) => {
                       const target = e.currentTarget;
-                      if (!target.src.endsWith("/banners/hero-1-desktop.webp")) {
-                        target.src = "/banners/hero-1-desktop.webp";
+                      const fallbackBanner = withBannerVersion("/banners/hero-1-desktop.webp")!;
+                      if (!target.src.includes("/banners/hero-1-desktop.webp")) {
+                        target.src = fallbackBanner;
                       }
                     }}
                   />
