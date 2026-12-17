@@ -4,13 +4,14 @@ import Link from "next/link";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Boxes, Check, CheckCircle2, ChevronDown, FilePlus2, FileText, LoaderCircle, PackagePlus, Pencil, Plus, Receipt, Trash2, Wallet, X } from "lucide-react";
 import { useActionState, useEffect, useMemo, useState, useTransition, type FormEvent } from "react";
-import { createPurchaseInvoiceAction, createSupplierWithResultAction } from "@/app/admin/suppliers/actions";
+import { createPurchaseInvoiceAction, createSupplierWithResultAction, updatePurchaseInvoiceAction } from "@/app/admin/suppliers/actions";
 import { AdminCatalogProductPicker, AdminSupplierPicker, type ProcurementProduct } from "@/components/AdminProcurementPickers";
 import AdminProductCreateForm, { type CatalogOption, type EditProduct, type RelatedProduct, type Supplier } from "@/components/AdminProductCreateForm";
 import { nextSkuFromValues } from "@/lib/sku";
+import { toast } from "@/lib/toast";
 import { useAdminI18n } from "@/providers/AdminI18nContext";
 
-type VariantOption = {
+export type VariantOption = {
   id: string;
   label: string;
   productId: string;
@@ -23,12 +24,40 @@ type VariantOption = {
   stock: number;
 };
 
+export type ExistingInvoiceInitialData = {
+  id: string;
+  supplierId: string;
+  invoiceDate: string;
+  reference: string | null;
+  notes: string | null;
+  shippingCost: number;
+  discount: number;
+  items: Array<{
+    invoiceItemId: string;
+    variantId: string;
+    productId: string;
+    productName: string;
+    category: string;
+    image: string | null;
+    label: string;
+    size: string;
+    stock: number;
+    quantity: number;
+    soldQty: number;
+    wholesalePrice: number;
+    retailPrice: number;
+    notes: string | null;
+  }>;
+};
+
 type InvoiceLine = VariantOption & {
   quantity: number;
   wholesalePrice: number;
   retailPrice: number;
   notes: string;
   batchId?: string;
+  invoiceItemId?: string;
+  soldQty?: number;
 };
 
 type PendingProductDraft = {
@@ -91,25 +120,67 @@ export default function AdminPurchaseInvoiceForm({
   productOptions,
   catalogProducts,
   initialVariantId,
+  mode = "create",
+  initialInvoice,
+  onCancelEdit,
+  onEditSuccess,
 }: {
   suppliers: Supplier[];
   variants: VariantOption[];
   productOptions: CatalogOption[];
   catalogProducts: RelatedProduct[];
   initialVariantId?: string;
+  mode?: "create" | "edit";
+  initialInvoice?: ExistingInvoiceInitialData;
+  onCancelEdit?: () => void;
+  onEditSuccess?: () => void;
 }) {
   const { lang, t, formatPrice, formatNumber } = useAdminI18n();
   const isRtl = lang === "ar";
+  const isEdit = mode === "edit" && Boolean(initialInvoice);
 
-  const [lines, setLines] = useState<InvoiceLine[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState(variants.find((variant) => variant.id === initialVariantId)?.productId || "");
+  const [allVariants, setAllVariants] = useState<VariantOption[]>(variants);
+  useEffect(() => {
+    setAllVariants(variants);
+  }, [variants]);
+
+  const [lines, setLines] = useState<InvoiceLine[]>(() => {
+    if (!isEdit || !initialInvoice) return [];
+    return initialInvoice.items.map((item) => ({
+      id: item.variantId,
+      label: item.label,
+      productId: item.productId,
+      productName: item.productName,
+      category: item.category,
+      image: item.image,
+      size: item.size,
+      stock: item.stock,
+      quantity: item.quantity,
+      wholesalePrice: item.wholesalePrice,
+      retailPrice: item.retailPrice,
+      notes: item.notes || "",
+      batchId: `existing-${item.productId}`,
+      invoiceItemId: item.invoiceItemId,
+      soldQty: item.soldQty,
+    }));
+  });
+  const [selectedProductId, setSelectedProductId] = useState(
+    allVariants.find((variant) => variant.id === initialVariantId)?.productId || "",
+  );
   const [batchDrafts, setBatchDrafts] = useState<Record<string, BatchDraft>>({});
+  const [customSizeInput, setCustomSizeInput] = useState("");
   const [retailMode, setRetailMode] = useState<"old" | "new">("old");
   const [wholesaleMode, setWholesaleMode] = useState<"old" | "new">("old");
   const [newRetailPrice, setNewRetailPrice] = useState("");
   const [newWholesalePrice, setNewWholesalePrice] = useState("");
   const [supplierOptions, setSupplierOptions] = useState(suppliers);
-  const [selectedSupplier, setSelectedSupplier] = useState("");
+  const [selectedSupplier, setSelectedSupplier] = useState(isEdit && initialInvoice ? initialInvoice.supplierId : "");
+  const [reference, setReference] = useState(isEdit && initialInvoice ? (initialInvoice.reference || "") : "");
+  const [notes, setNotes] = useState(isEdit && initialInvoice ? (initialInvoice.notes || "") : "");
+  const [shippingCost, setShippingCost] = useState(isEdit && initialInvoice ? initialInvoice.shippingCost : 0);
+  const [discount, setDiscount] = useState(isEdit && initialInvoice ? initialInvoice.discount : 0);
+  const [paymentMode, setPaymentMode] = useState<"paid" | "partial" | "unpaid">("paid");
+  const [partialPaidAmount, setPartialPaidAmount] = useState("");
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState("");
   const [supplierError, setSupplierError] = useState("");
@@ -122,6 +193,12 @@ export default function AdminPurchaseInvoiceForm({
   const [invoiceState, invoiceAction, invoicePending] = useActionState<InvoiceState, FormData>(
     async (_previous, formData) => {
       try {
+        if (isEdit) {
+          await updatePurchaseInvoiceAction(formData);
+          toast.success(isRtl ? "تم تحديث الفاتورة والمخزون بنجاح!" : "Invoice updated successfully!");
+          onEditSuccess?.();
+          return { status: "idle", message: "" };
+        }
         await createPurchaseInvoiceAction(formData);
         return { status: "idle", message: "" };
       } catch (error) {
@@ -130,7 +207,7 @@ export default function AdminPurchaseInvoiceForm({
         }
         return {
           status: "error",
-          message: error instanceof Error ? error.message : "Unable to save the invoice.",
+          message: error instanceof Error ? error.message : (isRtl ? "تعذر حفظ الفاتورة." : "Unable to save the invoice."),
         };
       }
     },
@@ -140,14 +217,34 @@ export default function AdminPurchaseInvoiceForm({
   const [isTransitioningMode, startModeTransition] = useTransition();
   const [collapsedProductIds, setCollapsedProductIds] = useState<Set<string>>(new Set());
   const selectedProductVariants = useMemo(
-    () => variants.filter((variant) => variant.productId === selectedProductId),
-    [selectedProductId, variants],
+    () => allVariants.filter((variant) => variant.productId === selectedProductId),
+    [selectedProductId, allVariants],
   );
   const selectedBatchProduct = selectedProductVariants[0];
   const batchCatalogProducts: ProcurementProduct[] = useMemo(
-    () => Array.from(new Map(variants.map((variant) => [variant.productId, { id: variant.productId, name: variant.productName, category: variant.category, image: variant.image }])).values()),
-    [variants],
+    () => Array.from(new Map(allVariants.map((variant) => [variant.productId, { id: variant.productId, name: variant.productName, category: variant.category, image: variant.image }])).values()),
+    [allVariants],
   );
+  const soldQtyByVariantId = useMemo(() => {
+    const map = new Map<string, number>();
+    initialInvoice?.items.forEach((item) => {
+      if (item.soldQty > 0) map.set(item.variantId, item.soldQty);
+    });
+    lines.forEach((line) => {
+      if ((line.soldQty || 0) > 0) map.set(line.id, line.soldQty || 0);
+    });
+    return map;
+  }, [initialInvoice, lines]);
+  const invoiceItemIdByVariantId = useMemo(() => {
+    const map = new Map<string, string>();
+    initialInvoice?.items.forEach((item) => {
+      map.set(item.variantId, item.invoiceItemId);
+    });
+    lines.forEach((line) => {
+      if (line.invoiceItemId) map.set(line.id, line.invoiceItemId);
+    });
+    return map;
+  }, [initialInvoice, lines]);
 
   useEffect(() => {
     if (!addModalOpen) return;
@@ -280,15 +377,112 @@ export default function AdminPurchaseInvoiceForm({
     setBatchDrafts((current) => ({ ...current, [variantId]: { ...(current[variantId] || { quantity: "", retailPrice: "", wholesalePrice: "", enabled: true }), [field]: value } }));
   };
 
+  const handleSelectBatchProduct = (productId: string) => {
+    setSelectedProductId(productId);
+    setCustomSizeInput("");
+    const existingForProduct = lines.filter((line) => line.productId === productId);
+    if (existingForProduct.length > 0) {
+      setEditingBatchId(existingForProduct[0].batchId || null);
+      setRetailMode("old");
+      setWholesaleMode("old");
+      setNewRetailPrice(String(existingForProduct[0].retailPrice));
+      setNewWholesalePrice(String(existingForProduct[0].wholesalePrice));
+      setBatchDrafts(
+        Object.fromEntries(
+          existingForProduct.map((line) => [
+            line.id,
+            {
+              quantity: String(line.quantity),
+              retailPrice: String(line.retailPrice),
+              wholesalePrice: String(line.wholesalePrice),
+              enabled: true,
+            },
+          ]),
+        ),
+      );
+    } else {
+      setEditingBatchId(null);
+      setBatchDrafts({});
+    }
+  };
+
+  const handleAddCustomSize = () => {
+    const trimmed = customSizeInput.trim();
+    if (!trimmed || !selectedProductId) return;
+    const duplicate = selectedProductVariants.some(
+      (variant) => variant.size.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error(isRtl ? "هذا المقاس موجود بالفعل لهذا المنتج." : "This size already exists for this product.");
+      return;
+    }
+    const template = selectedBatchProduct;
+    const newVariant: VariantOption = {
+      id: `new:${selectedProductId}:${trimmed}`,
+      label: `${trimmed}`,
+      productId: selectedProductId,
+      productName: template?.productName || "",
+      wholesalePrice: template?.wholesalePrice || 0,
+      retailPrice: template?.retailPrice || 0,
+      category: template?.category || "shoes",
+      image: template?.image || null,
+      size: trimmed,
+      stock: 0,
+    };
+    setAllVariants((current) => [...current, newVariant]);
+    setBatchDrafts((current) => ({
+      ...current,
+      [newVariant.id]: {
+        quantity: "1",
+        retailPrice: String(retailMode === "new" && newRetailPrice ? newRetailPrice : newVariant.retailPrice),
+        wholesalePrice: String(wholesaleMode === "new" && newWholesalePrice ? newWholesalePrice : newVariant.wholesalePrice),
+        enabled: true,
+      },
+    }));
+    setCustomSizeInput("");
+  };
+
   const addBatch = () => {
     if (!selectedProductVariants.length) return;
     setIsAddingBatch(true);
+
+    for (const variant of selectedProductVariants) {
+      const soldQty = soldQtyByVariantId.get(variant.id) || 0;
+      if (soldQty > 0) {
+        const draft = batchDrafts[variant.id];
+        const qty = Number(draft?.quantity || 0);
+        if (draft?.enabled === false) {
+          toast.error(isRtl ? `لا يمكن استبعاد مقاس ${variant.size} لأنه تم بيع ${soldQty} قطعة منه.` : `Cannot exclude size ${variant.size} because ${soldQty} unit(s) were sold.`);
+          setIsAddingBatch(false);
+          return;
+        }
+        if (qty < soldQty) {
+          toast.error(isRtl ? `كمية مقاس ${variant.size} لا يمكن أن تقل عن الكمية المباعة (${soldQty}).` : `Quantity for size ${variant.size} cannot be less than sold units (${soldQty}).`);
+          setIsAddingBatch(false);
+          return;
+        }
+      }
+    }
+
     const batchId = editingBatchId || `batch-${Date.now()}`;
     const batchLines = selectedProductVariants
       .map((variant) => {
         const draft = batchDrafts[variant.id];
         const quantity = Number(draft?.quantity || 0);
-        return quantity > 0 && draft?.enabled !== false ? { ...variant, quantity, wholesalePrice: Number(wholesaleMode === "new" ? newWholesalePrice : draft?.wholesalePrice || variant.wholesalePrice), retailPrice: Number(retailMode === "new" ? newRetailPrice : draft?.retailPrice || variant.retailPrice), notes: "", batchId } : null;
+        const soldQty = soldQtyByVariantId.get(variant.id) || 0;
+        const invoiceItemId = invoiceItemIdByVariantId.get(variant.id);
+        return quantity > 0 && draft?.enabled !== false
+          ? {
+              ...variant,
+              quantity,
+              wholesalePrice: Number(wholesaleMode === "new" ? newWholesalePrice : draft?.wholesalePrice || variant.wholesalePrice),
+              retailPrice: Number(retailMode === "new" ? newRetailPrice : draft?.retailPrice || variant.retailPrice),
+              notes: "",
+              batchId,
+              ...(invoiceItemId ? { invoiceItemId } : {}),
+              ...(soldQty > 0 ? { soldQty } : {}),
+            }
+          : null;
       })
       .filter(Boolean) as InvoiceLine[];
     const remainingLines = editingBatchId
@@ -302,6 +496,7 @@ export default function AdminPurchaseInvoiceForm({
     setLines([...remainingLines, ...newBatchLines]);
     setEditingBatchId(null);
     setSelectedProductId("");
+    setCustomSizeInput("");
     setBatchDrafts({});
     setAddModalOpen(false);
     setAddMode("choice");
@@ -311,6 +506,9 @@ export default function AdminPurchaseInvoiceForm({
   const openAddModal = () => {
     setEditingPendingProductIndex(null);
     setEditingBatchId(null);
+    setSelectedProductId("");
+    setCustomSizeInput("");
+    setBatchDrafts({});
     setAddMode("choice");
     setAddModalOpen(true);
   };
@@ -328,6 +526,7 @@ export default function AdminPurchaseInvoiceForm({
     setEditingPendingProductIndex(null);
     setEditingBatchId(batchId);
     setSelectedProductId(group[0].productId);
+    setCustomSizeInput("");
     setRetailMode("old");
     setWholesaleMode("old");
     setNewRetailPrice(String(group[0].retailPrice));
@@ -350,6 +549,7 @@ export default function AdminPurchaseInvoiceForm({
     setAddMode("choice");
     setEditingPendingProductIndex(null);
     setEditingBatchId(null);
+    setCustomSizeInput("");
   };
 
   const closeSupplierModal = () => {
@@ -417,10 +617,11 @@ export default function AdminPurchaseInvoiceForm({
       : line));
   };
 
-  const serializedLines = JSON.stringify(lines.map(({ id, quantity, wholesalePrice, retailPrice, notes }) => ({
+  const serializedLines = JSON.stringify(lines.map(({ id, productId, size, quantity, wholesalePrice, retailPrice, notes, invoiceItemId }) => ({
+    ...(invoiceItemId ? { invoiceItemId } : {}),
     variantId: id,
-    productId: lines.find((line) => line.id === id)?.productId,
-    variantSize: lines.find((line) => line.id === id)?.size,
+    productId,
+    variantSize: size,
     quantity,
     wholesalePrice,
     retailPrice,
@@ -429,11 +630,27 @@ export default function AdminPurchaseInvoiceForm({
 
   return (
     <form action={invoiceAction} className="space-y-4 sm:space-y-5 text-right">
+      {isEdit && initialInvoice && <input type="hidden" name="invoiceId" value={initialInvoice.id} />}
       <input type="hidden" name="items" value={serializedLines} />
       <input type="hidden" name="newProducts" value={pendingProducts.length ? JSON.stringify(pendingProducts) : ""} />
-      <input type="hidden" name="shippingCost" value="0" />
-      <input type="hidden" name="discount" value="0" />
-      <input type="hidden" name="amountPaid" value="0" />
+      {!isEdit && (
+        <>
+          <input type="hidden" name="shippingCost" value="0" />
+          <input type="hidden" name="discount" value="0" />
+          <input type="hidden" name="paymentMode" value={paymentMode} />
+          <input
+            type="hidden"
+            name="amountPaid"
+            value={
+              paymentMode === "paid"
+                ? String(summary.subtotal)
+                : paymentMode === "partial"
+                  ? String(Math.max(0, Number(partialPaidAmount) || 0))
+                  : "0"
+            }
+          />
+        </>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[1fr_0.7fr] sm:gap-5">
         <section className="rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs sm:rounded-3xl sm:p-7">
@@ -457,17 +674,84 @@ export default function AdminPurchaseInvoiceForm({
 
             <label>
               <span className="field-label">{isRtl ? "تاريخ الفاتورة *" : "Invoice date *"}</span>
-              <input name="invoiceDate" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} className="admin-input text-right" />
+              <input
+                name="invoiceDate"
+                type="date"
+                required
+                defaultValue={isEdit && initialInvoice ? initialInvoice.invoiceDate.slice(0, 10) : new Date().toISOString().slice(0, 10)}
+                className="admin-input text-right"
+              />
             </label>
+
+            {isEdit && (
+              <>
+                <label>
+                  <span className="field-label">{isRtl ? "الشحن" : "Shipping cost"}</span>
+                  <input
+                    name="shippingCost"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={shippingCost}
+                    onChange={(event) => setShippingCost(Math.max(0, Number(event.target.value) || 0))}
+                    className="admin-input text-right"
+                  />
+                </label>
+
+                <label>
+                  <span className="field-label">{isRtl ? "الخصم" : "Discount"}</span>
+                  <input
+                    name="discount"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={discount}
+                    onChange={(event) => setDiscount(Math.max(0, Number(event.target.value) || 0))}
+                    className="admin-input text-right"
+                  />
+                </label>
+
+                <label className="sm:col-span-2">
+                  <span className="field-label">{isRtl ? "مرجع / رقم ورقي" : "Reference"}</span>
+                  <input
+                    name="reference"
+                    type="text"
+                    value={reference}
+                    onChange={(event) => setReference(event.target.value)}
+                    placeholder={isRtl ? "اختياري..." : "Optional..."}
+                    className="admin-input text-right"
+                  />
+                </label>
+              </>
+            )}
 
             <label className="sm:col-span-2">
               <span className="field-label">{t("orders.notes")}</span>
-              <textarea name="notes" rows={3} className="admin-input resize-y text-right" placeholder={isRtl ? "إضافة أية ملاحظات عن شحنة التوريد..." : "Add any notes about this purchase..."} />
+              <textarea
+                name="notes"
+                rows={3}
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+                className="admin-input resize-y text-right"
+                placeholder={isRtl ? "إضافة أية ملاحظات عن شحنة التوريد..." : "Add any notes about this purchase..."}
+              />
             </label>
           </div>
         </section>
 
-        <InvoiceSummary productTypes={summary.productTypes} units={summary.units} subtotal={summary.subtotal} retailValue={summary.retailValue} />
+        <InvoiceSummary
+          productTypes={summary.productTypes}
+          units={summary.units}
+          subtotal={summary.subtotal}
+          retailValue={summary.retailValue}
+          shippingCost={isEdit ? shippingCost : 0}
+          discount={isEdit ? discount : 0}
+          isEdit={isEdit}
+          paymentMode={paymentMode}
+          onPaymentModeChange={setPaymentMode}
+          partialPaidAmount={partialPaidAmount}
+          onPartialPaidAmountChange={setPartialPaidAmount}
+        />
       </div>
 
       <section className="relative overflow-hidden rounded-2xl border border-[#942E3A]/10 bg-white p-4 shadow-xs sm:rounded-3xl sm:p-7">
@@ -571,23 +855,49 @@ export default function AdminPurchaseInvoiceForm({
             const totalQuantity = group.reduce((sum, line) => sum + line.quantity, 0);
             const totalWholesale = group.reduce((sum, line) => sum + line.quantity * line.wholesalePrice, 0);
             const totalRetail = group.reduce((sum, line) => sum + line.quantity * line.retailPrice, 0);
+            const hasSoldUnits = group.some((line) => (line.soldQty || 0) > 0);
             return (
             <div key={group[0].batchId} className={`rounded-2xl border border-[#942E3A]/15 bg-white p-3.5 sm:p-4 ${isRtl ? "text-right" : "text-left"}`}>
               <div className="flex items-start justify-between gap-3">
                 <button type="button" onClick={() => toggleProduct(group[0].batchId || group[0].productId)} className={`min-w-0 flex-1 ${isRtl ? "text-right" : "text-left"}`}>
-                  <span className="mb-1 inline-flex rounded-full bg-[#D8B46A] px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider text-[#942E3A]">{isRtl ? "دفعة جديدة" : "New batch"}</span>
+                  <span className="mb-1 inline-flex rounded-full bg-[#D8B46A] px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider text-[#942E3A]">
+                    {group[0].batchId?.startsWith("existing-") ? (isRtl ? "صنف بالفاتورة" : "Invoice item") : (isRtl ? "دفعة جديدة" : "New batch")}
+                  </span>
                   <span className="flex items-center gap-2"><span data-admin-i18n-skip className="font-playfair text-lg font-bold text-[#942E3A]">{group[0].productName}</span><ChevronDown className={`h-4 w-4 shrink-0 text-[#D8B46A] transition-transform ${collapsedProductIds.has(group[0].batchId || group[0].productId) ? "" : "rotate-180"}`} /></span>
-                  <p className="mt-0.5 text-[10px] text-[#6B1F2A]/60">{isRtl ? "استلام مخزون جديد" : "New stock receipt"} · {formatNumber(group.length)} {isRtl ? "مقاسات / أحجام" : "sizes / volumes"}</p>
+                  <p className="mt-0.5 text-[10px] text-[#6B1F2A]/60">{group[0].batchId?.startsWith("existing-") ? (isRtl ? "صنف مسجل في الفاتورة" : "Recorded invoice stock") : (isRtl ? "استلام مخزون جديد" : "New stock receipt")} · {formatNumber(group.length)} {isRtl ? "مقاسات / أحجام" : "sizes / volumes"}</p>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
                   <button type="button" onClick={() => openBatchEditor(group)} className="rounded-lg p-1 text-[#942E3A] hover:bg-[#FFF9EB]" aria-label={isRtl ? "تعديل الدفعة" : "Edit batch"}><Pencil className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => setLines((current) => current.filter((line) => line.batchId !== group[0].batchId))} className="rounded-lg p-1 text-red-600 hover:bg-[#FFF9EB]" aria-label={isRtl ? "إزالة الدفعة" : "Remove batch"}><Trash2 className="h-4 w-4" /></button>
+                  <button
+                    type="button"
+                    disabled={hasSoldUnits}
+                    onClick={() => setLines((current) => current.filter((line) => line.batchId !== group[0].batchId))}
+                    title={hasSoldUnits ? (isRtl ? "لا يمكن حذف صنف تم بيع جزء منه" : "Cannot remove a product with sold units") : (isRtl ? "إزالة الدفعة" : "Remove batch")}
+                    className="rounded-lg p-1 text-red-600 hover:bg-[#FFF9EB] disabled:cursor-not-allowed disabled:opacity-30"
+                    aria-label={isRtl ? "إزالة الدفعة" : "Remove batch"}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
               {!collapsedProductIds.has(group[0].batchId || group[0].productId) && <div className="mt-3 overflow-x-auto rounded-xl border border-[#942E3A]/10">
                 <div className="min-w-[560px]">
                 <div className="grid grid-cols-4 gap-2 bg-[#FFF9EB] px-3 py-2 text-[9px] font-bold uppercase tracking-wide text-[#6B1F2A]/55"><span>{isRtl ? "المقاس / الحجم" : "Size / volume"}</span><span className={isRtl ? "text-left" : "text-right"}>{isRtl ? "الكمية" : "Qty"}</span><span className={isRtl ? "text-left" : "text-right"}>{isRtl ? "سعر البيع / للقطعة" : "Selling / unit"}</span><span className={isRtl ? "text-left" : "text-right"}>{isRtl ? "سعر الجملة / للقطعة" : "Wholesale / unit"}</span></div>
-                {group.map((line) => <div key={line.id} className="grid grid-cols-4 gap-2 border-t border-[#942E3A]/8 px-3 py-2.5 text-xs text-[#942E3A]"><span className="font-bold">{line.size}</span><span className={isRtl ? "text-left" : "text-right"}>{formatNumber(line.quantity)}</span><span className={isRtl ? "text-left" : "text-right"}>{formatPrice(line.retailPrice)}</span><span className={isRtl ? "text-left" : "text-right"}>{formatPrice(line.wholesalePrice)}</span></div>)}
+                {group.map((line) => (
+                  <div key={line.id} className="grid grid-cols-4 gap-2 border-t border-[#942E3A]/8 px-3 py-2.5 text-xs text-[#942E3A]">
+                    <span className="flex items-center gap-1.5 font-bold">
+                      <span>{line.size}</span>
+                      {(line.soldQty || 0) > 0 && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-bold text-amber-800">
+                          {isRtl ? `مباع: ${formatNumber(line.soldQty || 0)}` : `Sold: ${formatNumber(line.soldQty || 0)}`}
+                        </span>
+                      )}
+                    </span>
+                    <span className={isRtl ? "text-left" : "text-right"}>{formatNumber(line.quantity)}</span>
+                    <span className={isRtl ? "text-left" : "text-right"}>{formatPrice(line.retailPrice)}</span>
+                    <span className={isRtl ? "text-left" : "text-right"}>{formatPrice(line.wholesalePrice)}</span>
+                  </div>
+                ))}
                 <div className="grid grid-cols-4 gap-2 border-t border-[#D8B46A]/45 bg-[#FFF9EB] px-3 py-3 text-xs font-bold text-[#942E3A]"><span>{isRtl ? "الإجمالي" : "Total"}</span><span className={isRtl ? "text-left" : "text-right"}>{formatNumber(totalQuantity)} {isRtl ? "قطعة" : "pieces"}</span><span className={isRtl ? "text-left" : "text-right"}>{formatPrice(totalRetail)} {isRtl ? "إجمالي البيع" : "selling total"}</span><span className={isRtl ? "text-left" : "text-right"}>{formatPrice(totalWholesale)} {isRtl ? "إجمالي الشراء" : "purchase total"}</span></div>
                 </div>
               </div>}
@@ -752,7 +1062,7 @@ export default function AdminPurchaseInvoiceForm({
                   <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#D8B46A]">{isRtl ? "دفعة من الكتالوج" : "Catalog batch"}</p>
                   <h3 className="mt-1 font-playfair text-xl font-bold text-[#942E3A]">{isRtl ? "اختر موديل المنتج" : "Choose a product variant"}</h3>
                   <div className="mt-4">
-                    <AdminCatalogProductPicker products={batchCatalogProducts} value={selectedProductId} onChange={setSelectedProductId} />
+                    <AdminCatalogProductPicker products={batchCatalogProducts} value={selectedProductId} onChange={handleSelectBatchProduct} />
                   </div>
                   {selectedProductId && selectedBatchProduct && (
                     <div className="mt-4 space-y-4 rounded-2xl border border-[#942E3A]/10 bg-white p-4">
@@ -775,12 +1085,48 @@ export default function AdminPurchaseInvoiceForm({
                         </div>
                       </div>
                       {wholesaleMode === "new" && <input type="number" min="0" step="0.01" value={newWholesalePrice} onChange={(event) => setNewWholesalePrice(event.target.value)} className="admin-input text-right" placeholder={isRtl ? "سعر جملة جديد" : "New wholesale price"} />}
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[#942E3A]/10 pt-4">
+                        <input
+                          type="text"
+                          value={customSizeInput}
+                          onChange={(event) => setCustomSizeInput(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              handleAddCustomSize();
+                            }
+                          }}
+                          placeholder={isRtl ? "مقاس جديد (مثلاً 42 أو 100ml)..." : "Custom size (e.g. 42 or 100ml)..."}
+                          className="admin-input h-9 flex-1 min-w-[160px] px-3 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSize}
+                          disabled={!customSizeInput.trim()}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB] px-3 text-xs font-bold text-[#942E3A] transition hover:bg-[#F2DFC0] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{isRtl ? "إضافة مقاس" : "Add size"}</span>
+                        </button>
+                      </div>
                       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {selectedProductVariants.map((variant) => (
+                        {selectedProductVariants.map((variant) => {
+                          const soldQty = soldQtyByVariantId.get(variant.id) || 0;
+                          return (
                           <div key={variant.id} className="rounded-xl border border-[#942E3A]/10 bg-[#FFF9EB]/65 p-3 text-xs text-[#942E3A]">
-                            <div className="flex items-center justify-between"><span className="font-bold">EU {variant.size}</span><span className="text-[10px] text-[#6B1F2A]/60">{isRtl ? "الحالي: " : "Current: "}{formatNumber(variant.stock)}</span></div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold">{variant.category === "shoes" ? `EU ${variant.size}` : variant.size}</span>
+                              <div className="flex items-center gap-1.5">
+                                {soldQty > 0 && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-bold text-amber-800">
+                                    {isRtl ? `مباع: ${formatNumber(soldQty)}` : `Sold: ${formatNumber(soldQty)}`}
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-[#6B1F2A]/60">{isRtl ? "الحالي: " : "Current: "}{formatNumber(variant.stock)}</span>
+                              </div>
+                            </div>
                             <label className="mt-2 block"><span className="mb-1 block text-[9px] uppercase tracking-wide text-[#6B1F2A]/55">{isRtl ? "الكمية المستلمة" : "Receive quantity"}</span>
-                            <input type="number" min="0" value={batchDrafts[variant.id]?.quantity || ""} onChange={(event) => updateBatchDraft(variant.id, "quantity", event.target.value)} className="admin-input h-9 px-2 text-right" placeholder="0" />
+                            <input type="number" min={soldQty} value={batchDrafts[variant.id]?.quantity || ""} onChange={(event) => updateBatchDraft(variant.id, "quantity", event.target.value)} className="admin-input h-9 px-2 text-right" placeholder="0" />
                             </label>
                             <label className="mt-2 block"><span className="mb-1 block text-[9px] uppercase tracking-wide text-[#6B1F2A]/55">{isRtl ? "سعر البيع / القطعة" : "Selling / unit"}</span>
                             <input type="number" min="0" step="0.01" value={batchDrafts[variant.id]?.retailPrice || ""} onChange={(event) => updateBatchDraft(variant.id, "retailPrice", event.target.value)} className="admin-input h-9 px-2 text-right" />
@@ -788,9 +1134,17 @@ export default function AdminPurchaseInvoiceForm({
                             <label className="mt-2 block"><span className="mb-1 block text-[9px] uppercase tracking-wide text-[#6B1F2A]/55">{isRtl ? "سعر الشراء / القطعة" : "Wholesale / unit"}</span>
                             <input type="number" min="0" step="0.01" value={batchDrafts[variant.id]?.wholesalePrice || ""} onChange={(event) => updateBatchDraft(variant.id, "wholesalePrice", event.target.value)} className="admin-input h-9 px-2 text-right" />
                             </label>
-                            <button type="button" onClick={() => updateBatchDraft(variant.id, "enabled", batchDrafts[variant.id]?.enabled === false)} className={`mt-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-bold ${batchDrafts[variant.id]?.enabled !== false ? "bg-[#942E3A] text-white" : "border border-[#D8B46A] text-[#942E3A]"}`}><Check className="h-3.5 w-3.5" /> {batchDrafts[variant.id]?.enabled !== false ? (isRtl ? "مضمن" : "Included") : (isRtl ? "مستبعد" : "Excluded")}</button>
+                            <button
+                              type="button"
+                              disabled={soldQty > 0}
+                              onClick={() => updateBatchDraft(variant.id, "enabled", batchDrafts[variant.id]?.enabled === false)}
+                              className={`mt-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-bold disabled:cursor-not-allowed disabled:opacity-60 ${batchDrafts[variant.id]?.enabled !== false ? "bg-[#942E3A] text-white" : "border border-[#D8B46A] text-[#942E3A]"}`}
+                            >
+                              <Check className="h-3.5 w-3.5" /> {batchDrafts[variant.id]?.enabled !== false ? (isRtl ? "مضمن" : "Included") : (isRtl ? "مستبعد" : "Excluded")}
+                            </button>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -875,24 +1229,73 @@ export default function AdminPurchaseInvoiceForm({
       )}
 
       <div className="flex items-center justify-between gap-2">
-        <Link href="/admin/suppliers" className="rounded-xl border border-[#942E3A]/15 bg-white px-4 py-2.5 text-center text-xs font-bold text-[#942E3A] shrink-0 sm:px-5 sm:py-3">
-          {t("common.cancel")}
-        </Link>
+        {isEdit ? (
+          <button
+            type="button"
+            onClick={onCancelEdit}
+            disabled={invoicePending}
+            className="rounded-xl border border-[#942E3A]/15 bg-white px-4 py-2.5 text-center text-xs font-bold text-[#942E3A] shrink-0 sm:px-5 sm:py-3"
+          >
+            {t("common.cancel")}
+          </button>
+        ) : (
+          <Link href="/admin/suppliers" className="rounded-xl border border-[#942E3A]/15 bg-white px-4 py-2.5 text-center text-xs font-bold text-[#942E3A] shrink-0 sm:px-5 sm:py-3">
+            {t("common.cancel")}
+          </Link>
+        )}
         <button
           type="submit"
           disabled={invoicePending || !selectedSupplier || (!lines.length && !pendingProducts.length)}
           className="rounded-xl bg-[#942E3A] px-4 py-2.5 text-xs font-bold text-[#FFF9EB] disabled:cursor-not-allowed disabled:opacity-40 sm:px-6 sm:py-3"
         >
-          {invoicePending ? <><LoaderCircle className="mr-2 inline-block h-4 w-4 animate-spin" /> {isRtl ? "جاري حفظ الفاتورة..." : "Saving invoice…"}</> : (isRtl ? "حفظ الفاتورة وتأكيد استلام المخزون" : "Save invoice & receive stock")}
+          {invoicePending ? (
+            <><LoaderCircle className="mr-2 inline-block h-4 w-4 animate-spin" /> {isRtl ? "جاري حفظ الفاتورة..." : "Saving invoice…"}</>
+          ) : isEdit ? (
+            (isRtl ? "حفظ التعديلات وتحديث المخزون" : "Save changes & update stock")
+          ) : (
+            (isRtl ? "حفظ الفاتورة وتأكيد استلام المخزون" : "Save invoice & receive stock")
+          )}
         </button>
       </div>
     </form>
   );
 }
 
-function InvoiceSummary({ productTypes, units, subtotal, retailValue }: { productTypes: number; units: number; subtotal: number; retailValue: number }) {
+function InvoiceSummary({
+  productTypes,
+  units,
+  subtotal,
+  retailValue,
+  shippingCost = 0,
+  discount = 0,
+  isEdit = false,
+  paymentMode = "paid",
+  onPaymentModeChange,
+  partialPaidAmount = "",
+  onPartialPaidAmountChange,
+}: {
+  productTypes: number;
+  units: number;
+  subtotal: number;
+  retailValue: number;
+  shippingCost?: number;
+  discount?: number;
+  isEdit?: boolean;
+  paymentMode?: "paid" | "partial" | "unpaid";
+  onPaymentModeChange?: (mode: "paid" | "partial" | "unpaid") => void;
+  partialPaidAmount?: string;
+  onPartialPaidAmountChange?: (value: string) => void;
+}) {
   const { lang, formatPrice, formatNumber } = useAdminI18n();
   const isRtl = lang === "ar";
+  const finalTotal = Math.max(0, subtotal + Number(shippingCost || 0) - Number(discount || 0));
+  const parsedPartialPaid = Math.min(finalTotal, Math.max(0, Number(partialPaidAmount) || 0));
+  const remainingDebt =
+    paymentMode === "paid"
+      ? 0
+      : paymentMode === "partial"
+        ? Math.max(0, finalTotal - parsedPartialPaid)
+        : finalTotal;
 
   return (
     <section className="rounded-3xl border border-[#D8B46A]/35 bg-[#fff7df] p-5 shadow-xs sm:p-7">
@@ -917,18 +1320,103 @@ function InvoiceSummary({ productTypes, units, subtotal, retailValue }: { produc
 
       <div className="mt-3 space-y-3 rounded-2xl bg-white/65 p-4 text-xs text-[#6B1F2A]">
         <p className="flex items-center justify-between gap-3">
-          <span>{isRtl ? "إجمالي الشراء بالجملة" : "Purchase total"}</span>
-          <strong className="font-playfair text-xl text-[#942E3A]">{formatPrice(subtotal)}</strong>
+          <span>{isRtl ? "إجمالي الشراء بالجملة" : "Purchase subtotal"}</span>
+          <strong className={isEdit ? "text-[#942E3A]" : "font-playfair text-xl text-[#942E3A]"}>{formatPrice(subtotal)}</strong>
         </p>
+
+        {isEdit && (
+          <>
+            <p className="flex items-center justify-between gap-3 border-t border-[#942E3A]/10 pt-3">
+              <span>{isRtl ? "الشحن" : "Shipping"}</span>
+              <strong className="text-[#942E3A]">+ {formatPrice(shippingCost)}</strong>
+            </p>
+            <p className="flex items-center justify-between gap-3">
+              <span>{isRtl ? "الخصم" : "Discount"}</span>
+              <strong className="text-[#942E3A]">- {formatPrice(discount)}</strong>
+            </p>
+            <p className="flex items-center justify-between gap-3 border-t border-[#942E3A]/10 pt-3">
+              <span>{isRtl ? "صافي إجمالي الفاتورة" : "Final invoice total"}</span>
+              <strong className="font-playfair text-xl text-[#942E3A]">{formatPrice(finalTotal)}</strong>
+            </p>
+          </>
+        )}
 
         <p className="flex items-center justify-between gap-3 border-t border-[#942E3A]/10 pt-3">
           <span>{isRtl ? "القيمة البيعية المتوقعة" : "Expected retail value"}</span>
           <strong className="text-[#942E3A]">{formatPrice(retailValue)}</strong>
         </p>
 
+        {!isEdit && onPaymentModeChange && (
+          <div className="space-y-2.5 border-t border-[#942E3A]/10 pt-3">
+            <span className="block text-[10px] font-bold uppercase tracking-wide text-[#6B1F2A]/75">
+              {isRtl ? "حالة سداد الفاتورة" : "Payment status"}
+            </span>
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#FFF9EB] p-1 border border-[#D8B46A]/35">
+              <button
+                type="button"
+                onClick={() => onPaymentModeChange("paid")}
+                className={`rounded-lg px-2 py-2 text-[11px] font-bold transition cursor-pointer ${
+                  paymentMode === "paid" ? "bg-emerald-700 text-white shadow-xs" : "text-[#6B1F2A]/75 hover:text-[#942E3A]"
+                }`}
+              >
+                {isRtl ? "مدفوعة بالكامل" : "Paid"}
+              </button>
+              <button
+                type="button"
+                onClick={() => onPaymentModeChange("partial")}
+                className={`rounded-lg px-2 py-2 text-[11px] font-bold transition cursor-pointer ${
+                  paymentMode === "partial" ? "bg-amber-600 text-white shadow-xs" : "text-[#6B1F2A]/75 hover:text-[#942E3A]"
+                }`}
+              >
+                {isRtl ? "مدفوعة جزئياً" : "Partial"}
+              </button>
+              <button
+                type="button"
+                onClick={() => onPaymentModeChange("unpaid")}
+                className={`rounded-lg px-2 py-2 text-[11px] font-bold transition cursor-pointer ${
+                  paymentMode === "unpaid" ? "bg-rose-700 text-white shadow-xs" : "text-[#6B1F2A]/75 hover:text-[#942E3A]"
+                }`}
+              >
+                {isRtl ? "آجل بالكامل" : "Deferred"}
+              </button>
+            </div>
+
+            {paymentMode === "partial" && (
+              <div className="space-y-1.5 rounded-xl border border-amber-300/60 bg-amber-50/70 p-2.5">
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-bold text-[#6B1F2A]">
+                    {isRtl ? "المبلغ المدفوع الآن (EGP)" : "Amount paid now (EGP)"}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    max={finalTotal || undefined}
+                    step="0.01"
+                    value={partialPaidAmount}
+                    onChange={(event) => onPartialPaidAmountChange?.(event.target.value)}
+                    placeholder="0.00"
+                    className="admin-input h-9 bg-white px-3 text-right text-xs font-bold text-[#942E3A]"
+                  />
+                </label>
+                <p className="flex items-center justify-between text-[11px] font-bold text-rose-700">
+                  <span>{isRtl ? "المتبقي آجل على المورد:" : "Remaining debt:"}</span>
+                  <span>{formatPrice(remainingDebt)}</span>
+                </p>
+              </div>
+            )}
+
+            {paymentMode === "unpaid" && (
+              <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 text-[11px] font-bold text-rose-700">
+                <span>{isRtl ? "المبلغ الآجل على المورد:" : "Full deferred debt:"}</span>
+                <span>{formatPrice(remainingDebt)}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         <p className="flex items-center gap-2 pt-1 text-[10px] font-bold text-emerald-700">
           <CheckCircle2 className="h-3.5 w-3.5" />
-          <span>{isRtl ? "جاهز لإضافة القطع فور الحفظ" : "Ready to receive stock"}</span>
+          <span>{isEdit ? (isRtl ? "جاهز لتحديث الفاتورة والمخزون" : "Ready to update stock") : (isRtl ? "جاهز لإضافة القطع فور الحفظ" : "Ready to receive stock")}</span>
         </p>
       </div>
     </section>

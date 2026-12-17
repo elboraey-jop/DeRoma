@@ -20,6 +20,7 @@ import ProductCard, { ProductWithVariants } from "./ProductCard";
 import { useSiteSettings } from "@/providers/SiteSettingsProvider";
 import { useStoreI18n } from "@/providers/StoreI18nContext";
 import { useIsMobile } from "@/lib/useIsMobile";
+import { sortProductsByAvailableSizes } from "@/lib/productSorting";
 
 export type HomeReviewItem = {
   id?: string;
@@ -82,7 +83,7 @@ export default function HomeClient({
 
   const displayForYouProducts = useMemo(() => {
     const list = forYouProducts.length > 0 ? forYouProducts : products;
-    return list.slice(0, MAX_HOME_SHELF_PRODUCTS);
+    return sortProductsByAvailableSizes(list).slice(0, MAX_HOME_SHELF_PRODUCTS);
   }, [forYouProducts, products]);
 
   const displayBestsellerProducts = useMemo(() => {
@@ -391,16 +392,6 @@ export default function HomeClient({
                     }}
                   />
                 </picture>
-
-                {currentIndex === 0 && (
-                  <Link
-                    href={currentCard.href}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    className="absolute bottom-[3.8%] left-[39.8%] z-20 inline-flex -translate-x-1/2 items-center justify-center rounded-full bg-[#942E3A] px-4 py-2 text-[10px] font-bold tracking-wide text-[#FFF9EB] shadow-md transition-transform hover:scale-105 hover:bg-[#7d2530] sm:bottom-[8%] sm:left-[27.5%] sm:px-8 sm:py-3 sm:text-sm"
-                  >
-                    {t("nav.shop")}
-                  </Link>
-                )}
 
                 {/* Embedded Dots */}
                 <div className="absolute bottom-4 left-0 right-0 z-30 flex justify-center items-center gap-2 pointer-events-auto">

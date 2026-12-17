@@ -18,7 +18,7 @@ export default async function NewPurchaseInvoicePage({ searchParams }: { searchP
   const params = await searchParams;
   const variants = products.flatMap((product) => {
     const sizes = product.category === "shoes"
-      ? ["36", "37", "38", "39", "40", "41"]
+      ? ["36", "37", "38", "39", "40", "41", ...product.variants.map((variant) => variant.size)]
       : product.variants.map((variant) => variant.size);
     return Array.from(new Set(sizes)).map((size) => {
       const variant = product.variants.find((item) => item.size === size);

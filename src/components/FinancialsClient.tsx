@@ -45,9 +45,11 @@ import {
   deleteExpenseAction,
   createTransferAction,
 } from "@/app/admin/financials/actions";
+import { recordSupplierPaymentAction } from "@/app/admin/suppliers/actions";
 import { toast } from "@/lib/toast";
 import AdminDailyLogDatePicker, { DatePreset } from "@/components/AdminDailyLogDatePicker";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useAdminI18n } from "@/providers/AdminI18nContext";
 
 interface ExpenseItem {
@@ -60,8 +62,36 @@ interface ExpenseItem {
   date: string;
   notes: string | null;
   isPurchaseInvoice?: boolean;
+  invoiceTotal?: number;
+  invoiceStatus?: string;
+  invoiceId?: string;
   isOrderIncome?: boolean;
   orderId?: string;
+}
+
+interface SupplierPaymentRecord {
+  id: string;
+  supplierId: string;
+  amount: number;
+  paymentAccount: string;
+  date: string;
+}
+
+interface SupplierDebtSummaryItem {
+  id: string;
+  name: string;
+  totalPurchases: number;
+  totalPaid: number;
+  totalRemaining: number;
+  openInvoicesCount: number;
+  openInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    total: number;
+    amountPaid: number;
+    remaining: number;
+  }>;
 }
 
 interface TransferItem {
@@ -143,6 +173,8 @@ interface FinancialsClientProps {
     discount: number;
     total: number;
   }>;
+  supplierPayments?: SupplierPaymentRecord[];
+  suppliersDebtSummary?: SupplierDebtSummaryItem[];
 }
 
 type FinancialTab = "overview" | "pnl" | "expenses" | "orders" | "forecasting";
@@ -217,7 +249,10 @@ export default function FinancialsClient({
   ordersProfit: allOrdersProfit,
   allOrdersSummary,
   purchaseInvoicesSummary,
+  supplierPayments = [],
+  suppliersDebtSummary = [],
 }: FinancialsClientProps) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<FinancialTab>("overview");
 
   const [tabDateFilters, setTabDateFilters] = useState<Record<FinancialTab, FinancialDateFilter>>(() => ({
@@ -288,6 +323,17 @@ export default function FinancialsClient({
         return acc;
       }, { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>);
 
+    supplierPayments
+      .filter((sp) => isDateInFilter(sp.date, activeDateFilter))
+      .forEach((sp) => {
+        const acct = sp.paymentAccount || "cash";
+        if (acct !== "cash") {
+          const amt = Number(sp.amount || 0);
+          accountPurchaseInvoices.cash -= amt;
+          accountPurchaseInvoices[acct] = (accountPurchaseInvoices[acct] || 0) + amt;
+        }
+      });
+
     const transferAdjustments = transfers.reduce((acc, transfer) => {
       const amount = Number(transfer.amount || 0);
       const fee = Number(transfer.fee || 0);
@@ -324,7 +370,7 @@ export default function FinancialsClient({
       instapaySales,
       walletSales,
     };
-  }, [ordersProfit, expenses, transfers]);
+  }, [ordersProfit, expenses, transfers, supplierPayments, activeDateFilter]);
 
   const summary = useMemo(() => {
     const totalSales = ordersProfit.reduce((sum, order) => sum + Number(order.totalPrice || 0), 0);
@@ -365,8 +411,44 @@ export default function FinancialsClient({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
-  const [modalTransactionType, setModalTransactionType] = useState<"expense" | "income">("expense");
+  const [modalTransactionType, setModalTransactionType] = useState<"expense" | "income" | "supplier_payment">("expense");
   const [typeFilter, setTypeFilter] = useState<"all" | "expense" | "income" | "purchase">("all");
+
+  const sortedSuppliersDebt = useMemo(() => {
+    return [...suppliersDebtSummary].sort((a, b) => {
+      if (b.totalRemaining !== a.totalRemaining) return b.totalRemaining - a.totalRemaining;
+      return a.name.localeCompare(b.name);
+    });
+  }, [suppliersDebtSummary]);
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>(() => {
+    const firstWithDebt = suppliersDebtSummary.find((s) => s.totalRemaining > 0.005);
+    return firstWithDebt?.id || suppliersDebtSummary[0]?.id || "";
+  });
+  const [supplierPayAmount, setSupplierPayAmount] = useState("");
+  const [supplierPayDate, setSupplierPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [supplierPayNotes, setSupplierPayNotes] = useState("");
+  const selectedSupplierDebt = useMemo(
+    () => sortedSuppliersDebt.find((s) => s.id === selectedSupplierId) || null,
+    [sortedSuppliersDebt, selectedSupplierId],
+  );
+  const supplierFifoPreview = useMemo(() => {
+    if (!selectedSupplierDebt) return [];
+    let rem = Math.min(Number(supplierPayAmount) || 0, selectedSupplierDebt.totalRemaining);
+    if (rem <= 0) return [];
+    const list: Array<{ invoiceId: string; invoiceNumber: string; applied: number; remainingAfter: number }> = [];
+    for (const inv of selectedSupplierDebt.openInvoices) {
+      if (rem <= 0.005) break;
+      const applied = Math.min(rem, inv.remaining);
+      list.push({
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        applied,
+        remainingAfter: Math.max(0, inv.remaining - applied),
+      });
+      rem = Math.max(0, rem - applied);
+    }
+    return list;
+  }, [selectedSupplierDebt, supplierPayAmount]);
 
   const [isCategoryFilterDropdownOpen, setIsCategoryFilterDropdownOpen] = useState(false);
   const [modalCategory, setModalCategory] = useState("other");
@@ -476,10 +558,58 @@ export default function FinancialsClient({
 
   const openAddExpenseModal = () => {
     setEditingExpense(null);
-    setModalCategory(modalTransactionType === "income" ? "other_income" : "other");
+    setModalTransactionType("expense");
+    setModalCategory("other");
     setModalPaymentAccount("cash");
+    const firstWithDebt = sortedSuppliersDebt.find((s) => s.totalRemaining > 0.005);
+    setSelectedSupplierId(firstWithDebt?.id || sortedSuppliersDebt[0]?.id || "");
+    setSupplierPayAmount("");
+    setSupplierPayDate(new Date().toISOString().slice(0, 10));
+    setSupplierPayNotes("");
     setErrorMsg(null);
     setIsAddExpenseOpen(true);
+  };
+
+  const handleAddSupplierPayment = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!selectedSupplierDebt) {
+      setErrorMsg(isRtl ? "يرجى اختيار المورد." : "Please select a supplier.");
+      return;
+    }
+    const amt = Number(supplierPayAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setErrorMsg(isRtl ? "يرجى إدخال مبلغ صحيح أكبر من صفر." : "Enter a valid positive amount.");
+      return;
+    }
+    if (amt > selectedSupplierDebt.totalRemaining + 0.01) {
+      setErrorMsg(
+        isRtl
+          ? `المبلغ أكبر من إجمالي المتبقي للتاجر (${formatCurrency(selectedSupplierDebt.totalRemaining)}).`
+          : `Amount exceeds remaining debt (${formatCurrency(selectedSupplierDebt.totalRemaining)}).`,
+      );
+      return;
+    }
+
+    const formData = new FormData();
+    formData.set("supplierId", selectedSupplierDebt.id);
+    formData.set("amount", String(amt));
+    formData.set("paymentAccount", modalPaymentAccount);
+    formData.set("date", supplierPayDate);
+    formData.set("notes", supplierPayNotes.trim());
+
+    startTransition(async () => {
+      try {
+        await recordSupplierPaymentAction(formData);
+        toast.success(isRtl ? "تم تسجيل سداد التاجر وتوزيعه على أقدم الفواتير!" : "Supplier payment recorded!");
+        setIsAddExpenseOpen(false);
+        setSupplierPayAmount("");
+        setSupplierPayNotes("");
+        router.refresh();
+      } catch (err: any) {
+        setErrorMsg(err?.message || (isRtl ? "تعذر تسجيل الدفعة." : "Failed to record supplier payment."));
+      }
+    });
   };
 
   const handleAddExpense = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -2012,7 +2142,20 @@ export default function FinancialsClient({
                               )}
                             </td>
                             <td className="py-3 text-start font-bold text-[#942E3A]">
-                              <span>{expense.title}</span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{expense.title}</span>
+                                {isPurchase && expense.invoiceTotal !== undefined && expense.invoiceTotal > expense.amount + 0.005 && (
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                                      expense.amount <= 0.005
+                                        ? "bg-rose-100 text-rose-700"
+                                        : "bg-amber-100 text-amber-800"
+                                    }`}
+                                  >
+                                    {expense.amount <= 0.005 ? (isRtl ? "آجل" : "Deferred") : (isRtl ? "جزئي" : "Partial")}
+                                  </span>
+                                )}
+                              </div>
                               {expense.notes && (
                                 <span className="block text-[10px] font-normal text-[#6B1F2A]/60 mt-0.5">{expense.notes}</span>
                               )}
@@ -2029,7 +2172,18 @@ export default function FinancialsClient({
                               {isIncome ? (
                                 <span className="text-emerald-700 font-extrabold text-sm">+{formatCurrency(expense.amount)}</span>
                               ) : (
-                                <span className="text-rose-700 font-extrabold text-sm">-{formatCurrency(expense.amount)}</span>
+                                <div>
+                                  <span className="text-rose-700 font-extrabold text-sm">
+                                    {expense.amount <= 0.005 ? formatCurrency(0) : `-${formatCurrency(expense.amount)}`}
+                                  </span>
+                                  {isPurchase && expense.invoiceTotal !== undefined && expense.invoiceTotal > expense.amount + 0.005 && (
+                                    <span className="block text-[10px] font-semibold text-[#6B1F2A]/75 mt-0.5">
+                                      {isRtl
+                                        ? `من أصل ${formatCurrency(expense.invoiceTotal)} · متبقي ${formatCurrency(expense.invoiceTotal - expense.amount)}`
+                                        : `of ${formatCurrency(expense.invoiceTotal)} · due ${formatCurrency(expense.invoiceTotal - expense.amount)}`}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </td>
                             <td className="py-3 text-center whitespace-nowrap">
@@ -2042,13 +2196,23 @@ export default function FinancialsClient({
                                   <ArrowUpRight className="h-3 w-3" />
                                 </Link>
                               ) : expense.isPurchaseInvoice ? (
-                                <span
-                                  className="inline-flex items-center gap-1 rounded-md bg-stone-100 px-2 py-1 text-[10px] font-bold text-stone-500 border border-stone-200"
-                                  title={isRtl ? "فاتورة شراء مرتبطة بالموردين" : "Linked purchase invoice"}
-                                >
-                                  <Lock className="h-3 w-3 text-stone-400" />
-                                  <span>{isRtl ? "فاتورة شراء" : "Purchase"}</span>
-                                </span>
+                                expense.invoiceId ? (
+                                  <Link
+                                    href={`/admin/suppliers/invoices/${expense.invoiceId}`}
+                                    className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-1 text-[10px] font-bold text-purple-700 border border-purple-200 hover:bg-purple-100 transition"
+                                  >
+                                    <span>{isRtl ? "عرض الفاتورة" : "View Invoice"}</span>
+                                    <ArrowUpRight className="h-3 w-3" />
+                                  </Link>
+                                ) : (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-md bg-stone-100 px-2 py-1 text-[10px] font-bold text-stone-500 border border-stone-200"
+                                    title={isRtl ? "فاتورة شراء مرتبطة بالموردين" : "Linked purchase invoice"}
+                                  >
+                                    <Lock className="h-3 w-3 text-stone-400" />
+                                    <span>{isRtl ? "فاتورة شراء" : "Purchase"}</span>
+                                  </span>
+                                )
                               ) : (
                                 <div className="flex items-center justify-center gap-1">
                                   <button
@@ -2108,12 +2272,36 @@ export default function FinancialsClient({
 
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <strong className="font-bold text-[#942E3A] block text-sm">{expense.title}</strong>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="font-bold text-[#942E3A] block text-sm">{expense.title}</strong>
+                              {isPurchase && expense.invoiceTotal !== undefined && expense.invoiceTotal > expense.amount + 0.005 && (
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                    expense.amount <= 0.005 ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"
+                                  }`}
+                                >
+                                  {expense.amount <= 0.005 ? (isRtl ? "آجل" : "Deferred") : (isRtl ? "جزئي" : "Partial")}
+                                </span>
+                              )}
+                            </div>
                             {expense.notes && <p className="text-[10px] text-[#6B1F2A]/70 mt-0.5">{expense.notes}</p>}
                           </div>
-                          <strong className={`font-playfair text-base font-black ${isIncome ? "text-emerald-700" : "text-rose-700"}`}>
-                            {isIncome ? `+${formatCurrency(expense.amount)}` : `-${formatCurrency(expense.amount)}`}
-                          </strong>
+                          <div className="text-end">
+                            <strong className={`font-playfair text-base font-black ${isIncome ? "text-emerald-700" : "text-rose-700"}`}>
+                              {isIncome
+                                ? `+${formatCurrency(expense.amount)}`
+                                : expense.amount <= 0.005
+                                  ? formatCurrency(0)
+                                  : `-${formatCurrency(expense.amount)}`}
+                            </strong>
+                            {isPurchase && expense.invoiceTotal !== undefined && expense.invoiceTotal > expense.amount + 0.005 && (
+                              <span className="block text-[9px] font-semibold text-[#6B1F2A]/75">
+                                {isRtl
+                                  ? `من ${formatCurrency(expense.invoiceTotal)} · متبقي ${formatCurrency(expense.invoiceTotal - expense.amount)}`
+                                  : `of ${formatCurrency(expense.invoiceTotal)} · due ${formatCurrency(expense.invoiceTotal - expense.amount)}`}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="flex items-center justify-between border-t border-[#942E3A]/10 pt-2 text-[10px]">
@@ -2132,10 +2320,20 @@ export default function FinancialsClient({
                                 <ArrowUpRight className="h-2.5 w-2.5" />
                               </Link>
                             ) : expense.isPurchaseInvoice ? (
-                              <span className="inline-flex items-center gap-1 rounded bg-stone-100 px-1.5 py-0.5 text-[9px] font-bold text-stone-500">
-                                <Lock className="h-2.5 w-2.5" />
-                                <span>{isRtl ? "فاتورة" : "Invoice"}</span>
-                              </span>
+                              expense.invoiceId ? (
+                                <Link
+                                  href={`/admin/suppliers/invoices/${expense.invoiceId}`}
+                                  className="inline-flex items-center gap-1 rounded bg-purple-50 px-1.5 py-0.5 text-[9px] font-bold text-purple-700 border border-purple-200"
+                                >
+                                  <span>{isRtl ? "الفاتورة" : "Invoice"}</span>
+                                  <ArrowUpRight className="h-2.5 w-2.5" />
+                                </Link>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded bg-stone-100 px-1.5 py-0.5 text-[9px] font-bold text-stone-500">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>{isRtl ? "فاتورة" : "Invoice"}</span>
+                                </span>
+                              )
                             ) : (
                               <div className="flex items-center gap-1">
                                 <button
@@ -2411,31 +2609,214 @@ export default function FinancialsClient({
             {errorMsg && <div className="rounded-lg bg-red-50 p-2.5 text-xs font-bold text-red-700">{errorMsg}</div>}
 
             {/* Type Selector Tabs */}
-            <div className="grid grid-cols-2 gap-2 bg-[#FFF9EB] p-1 rounded-xl border border-[#D8B46A]/30">
+            <div className={`grid gap-1.5 bg-[#FFF9EB] p-1 rounded-xl border border-[#D8B46A]/30 ${editingExpense ? "grid-cols-2" : "grid-cols-3"}`}>
               <button
                 type="button"
-                onClick={() => setModalTransactionType("expense")}
-                className={`py-2 text-xs font-bold rounded-lg transition cursor-pointer ${
+                onClick={() => {
+                  setModalTransactionType("expense");
+                  if (!editingExpense) setModalCategory("other");
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-1 text-[11px] font-bold rounded-lg transition cursor-pointer ${
                   modalTransactionType === "expense"
                     ? "bg-rose-700 text-white shadow-xs"
                     : "text-[#6B1F2A]/70 hover:text-rose-700"
                 }`}
               >
-                {isRtl ? "مصروف (تسجيل تكلفة)" : "Expense"}
+                {isRtl ? "مصروف (تكلفة)" : "Expense"}
               </button>
               <button
                 type="button"
-                onClick={() => setModalTransactionType("income")}
-                className={`py-2 text-xs font-bold rounded-lg transition cursor-pointer ${
+                onClick={() => {
+                  setModalTransactionType("income");
+                  if (!editingExpense) setModalCategory("other_income");
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-1 text-[11px] font-bold rounded-lg transition cursor-pointer ${
                   modalTransactionType === "income"
                     ? "bg-emerald-700 text-white shadow-xs"
                     : "text-[#6B1F2A]/70 hover:text-emerald-700"
                 }`}
               >
-                {isRtl ? "إيراد / دخل (تسجيل إيراد)" : "Income"}
+                {isRtl ? "إيراد / دخل" : "Income"}
               </button>
+              {!editingExpense && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalTransactionType("supplier_payment");
+                    setErrorMsg(null);
+                  }}
+                  className={`py-2 px-1 text-[11px] font-bold rounded-lg transition cursor-pointer ${
+                    modalTransactionType === "supplier_payment"
+                      ? "bg-[#942E3A] text-[#FFF9EB] shadow-xs"
+                      : "text-[#6B1F2A]/70 hover:text-[#942E3A]"
+                  }`}
+                >
+                  {isRtl ? "سداد تاجر" : "Supplier Pay"}
+                </button>
+              )}
             </div>
 
+            {modalTransactionType === "supplier_payment" && !editingExpense ? (
+              <form onSubmit={handleAddSupplierPayment} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold text-[#6B1F2A] mb-1">
+                    {isRtl ? "اختر التاجر / المورد *" : "Select Supplier *"}
+                  </label>
+                  <select
+                    required
+                    value={selectedSupplierId}
+                    onChange={(e) => {
+                      setSelectedSupplierId(e.target.value);
+                      setSupplierPayAmount("");
+                      setErrorMsg(null);
+                    }}
+                    className="w-full rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB]/60 p-2.5 text-xs font-bold text-[#942E3A] focus:outline-none focus:ring-2 focus:ring-[#942E3A]"
+                  >
+                    {!sortedSuppliersDebt.length && (
+                      <option value="">{isRtl ? "لا يوجد موردون" : "No suppliers"}</option>
+                    )}
+                    {sortedSuppliersDebt.map((sup) => (
+                      <option key={sup.id} value={sup.id}>
+                        {sup.name} —{" "}
+                        {sup.totalRemaining > 0.005
+                          ? (isRtl ? `متبقي ${formatCurrency(sup.totalRemaining)}` : `Due ${formatCurrency(sup.totalRemaining)}`)
+                          : (isRtl ? "خالص" : "Settled")}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedSupplierDebt && (
+                  <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#D8B46A]/45 bg-[#FFF9EB]/70 p-2.5 text-[11px]">
+                    <div>
+                      <span className="block text-[9px] text-[#6B1F2A]/60">{isRtl ? "إجمالي الفواتير" : "Total Purchases"}</span>
+                      <strong className="font-bold text-[#942E3A]">{formatCurrency(selectedSupplierDebt.totalPurchases)}</strong>
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-[#6B1F2A]/60">{isRtl ? "المدفوع" : "Paid"}</span>
+                      <strong className="font-bold text-emerald-700">{formatCurrency(selectedSupplierDebt.totalPaid)}</strong>
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-[#6B1F2A]/60">{isRtl ? "المتبقي عليك" : "Remaining Debt"}</span>
+                      <strong className={selectedSupplierDebt.totalRemaining > 0.005 ? "font-black text-rose-700" : "font-bold text-emerald-700"}>
+                        {formatCurrency(selectedSupplierDebt.totalRemaining)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-[#6B1F2A]/60">{isRtl ? "فواتير مفتوحة" : "Open Invoices"}</span>
+                      <strong className="font-bold text-[#942E3A]">{formatNumber(selectedSupplierDebt.openInvoicesCount)}</strong>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between gap-1">
+                      <label className="font-bold text-[#6B1F2A]">{isRtl ? "المبلغ المدفوع *" : "Amount *"}</label>
+                      {selectedSupplierDebt && selectedSupplierDebt.totalRemaining > 0.005 && (
+                        <button
+                          type="button"
+                          onClick={() => setSupplierPayAmount(String(Number(selectedSupplierDebt.totalRemaining.toFixed(2))))}
+                          className="rounded bg-[#FFF9EB] px-1.5 py-0.5 text-[9px] font-bold text-[#942E3A] border border-[#D8B46A]/50 hover:bg-[#F2DFC0] cursor-pointer"
+                        >
+                          {isRtl ? "سداد الكل" : "Pay all"}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={selectedSupplierDebt?.totalRemaining || undefined}
+                      required
+                      disabled={!selectedSupplierDebt || selectedSupplierDebt.totalRemaining <= 0.005}
+                      value={supplierPayAmount}
+                      onChange={(e) => setSupplierPayAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-xl border border-[#942E3A]/20 p-2.5 text-xs font-bold text-[#942E3A] focus:outline-none focus:ring-2 focus:ring-[#942E3A] disabled:bg-stone-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#6B1F2A] mb-1">{isRtl ? "التاريخ" : "Date"}</label>
+                    <input
+                      type="date"
+                      value={supplierPayDate}
+                      onChange={(e) => setSupplierPayDate(e.target.value)}
+                      className="w-full rounded-xl border border-[#942E3A]/20 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#942E3A]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#6B1F2A] mb-1">
+                    {isRtl ? "الخصم من حساب *" : "Deduct from Account *"}
+                  </label>
+                  <select
+                    value={modalPaymentAccount}
+                    onChange={(e) => setModalPaymentAccount(e.target.value)}
+                    className="w-full rounded-xl border border-[#942E3A]/20 bg-[#FFF9EB]/60 p-2.5 text-xs font-bold text-[#942E3A] focus:outline-none focus:ring-2 focus:ring-[#942E3A]"
+                  >
+                    <option value="cash">{isRtl ? "الرصيد النقدي" : "Cash Vault"}</option>
+                    <option value="instapay_visa">InstaPay / Visa</option>
+                    <option value="wallet">{isRtl ? "المحافظ الإلكترونية (E-Wallets)" : "E-Wallets"}</option>
+                  </select>
+                </div>
+
+                {supplierFifoPreview.length > 0 && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 space-y-1">
+                    <p className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-800">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{isRtl ? "توزيع تلقائي على أقدم الفواتير:" : "FIFO invoice allocation:"}</span>
+                    </p>
+                    {supplierFifoPreview.map((item) => (
+                      <div key={item.invoiceId} className="flex items-center justify-between text-[11px] text-[#6B1F2A]">
+                        <span className="font-bold text-[#942E3A]">{item.invoiceNumber}</span>
+                        <span>
+                          + {formatCurrency(item.applied)}{" "}
+                          <span className="text-[10px] text-[#6B1F2A]/65">
+                            ({item.remainingAfter <= 0.005 ? (isRtl ? "تكتمل" : "settled") : (isRtl ? `متبقي ${formatCurrency(item.remainingAfter)}` : `${formatCurrency(item.remainingAfter)} left`)})
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-[#6B1F2A] mb-1">{isRtl ? "ملاحظات إضافية" : "Additional Notes"}</label>
+                  <textarea
+                    rows={2}
+                    value={supplierPayNotes}
+                    onChange={(e) => setSupplierPayNotes(e.target.value)}
+                    placeholder={isRtl ? "أي تفاصيل أو ملاحظات عن الدفعة..." : "Payment notes..."}
+                    className="w-full rounded-xl border border-[#942E3A]/20 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#942E3A]"
+                  />
+                </div>
+
+                <div className="pt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddExpenseOpen(false);
+                      setErrorMsg(null);
+                    }}
+                    className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-stone-600 hover:bg-stone-50 cursor-pointer"
+                  >
+                    {isRtl ? "إلغاء" : "Cancel"}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isPending || !selectedSupplierDebt || selectedSupplierDebt.totalRemaining <= 0.005}
+                    className="rounded-xl bg-[#942E3A] px-5 py-2 text-xs font-bold text-[#FFF9EB] shadow-md transition hover:bg-[#7A242F] disabled:opacity-50 cursor-pointer"
+                  >
+                    {isPending ? (isRtl ? "جارٍ الحفظ..." : "Saving...") : (isRtl ? "تأكيد سداد التاجر" : "Confirm Supplier Payment")}
+                  </button>
+                </div>
+              </form>
+            ) : (
             <form onSubmit={editingExpense ? handleUpdateExpense : handleAddExpense} className="space-y-3 text-xs">
               <input type="hidden" name="type" value={modalTransactionType} />
 
@@ -2677,6 +3058,7 @@ export default function FinancialsClient({
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

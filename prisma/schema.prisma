@@ -59,7 +59,7 @@ model Product {
 }
 
 model Supplier {
-  id           String    @id @default(uuid())
+  id           String            @id @default(uuid())
   name         String
   phone        String?
   email        String?
@@ -67,8 +67,23 @@ model Supplier {
   notes        String?
   products     Product[]
   invoices     PurchaseInvoice[]
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  payments     SupplierPayment[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+}
+
+model SupplierPayment {
+  id             String   @id @default(uuid())
+  supplierId     String
+  supplier       Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  amount         Decimal
+  paymentAccount String   @default("cash") // cash, instapay_visa, wallet
+  date           DateTime @default(now())
+  notes          String?
+  allocations    Json     @default("[]")
+  createdAt      DateTime @default(now())
+
+  @@index([supplierId, date])
 }
 
 model Customer {

@@ -10,6 +10,7 @@ import { useIsMobile } from "@/lib/useIsMobile";
 
 import { useStoreI18n } from "@/providers/StoreI18nContext";
 import { sortSizesList } from "@/lib/utils";
+import { sortProductsByAvailableSizes } from "@/lib/productSorting";
 
 interface ShopClientProps {
   initialProducts: ProductWithVariants[];
@@ -181,13 +182,14 @@ export default function ShopClient({ initialProducts = [], catalogColors = [] }:
   const [activeCategory, setActiveCategory] = useState(initialCat);
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
   const [selectedColors, setSelectedColors] = useState<string[]>([]);
-  const [sortBy, setSortBy] = useState("newest");
+  const [sortBy, setSortBy] = useState("available-sizes");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [showSortMenu, setShowSortMenu] = useState(false);
   const isMobile = useIsMobile();
   const sortMenuRef = useRef<HTMLDivElement>(null);
 
   const sortOptions = [
+    { value: "available-sizes", label: lang === "ar" ? "الأكثر توافراً في المقاسات" : "Most Sizes Available" },
     { value: "newest", label: t("shopPage.sortNewest") },
     { value: "price-asc", label: t("shopPage.sortPriceLowHigh") },
     { value: "price-desc", label: t("shopPage.sortPriceHighLow") },
@@ -291,7 +293,9 @@ export default function ShopClient({ initialProducts = [], catalogColors = [] }:
       );
     }
 
-    if (sortBy === "price-asc") {
+    if (sortBy === "available-sizes") {
+      result = sortProductsByAvailableSizes(result);
+    } else if (sortBy === "price-asc") {
       result.sort((a, b) => Number(a.price) - Number(b.price));
     } else if (sortBy === "price-desc") {
       result.sort((a, b) => Number(b.price) - Number(a.price));
@@ -327,7 +331,7 @@ export default function ShopClient({ initialProducts = [], catalogColors = [] }:
     setSelectedBrands([]);
     setSearch("");
     setActiveCategory("all");
-    setSortBy("newest");
+    setSortBy("available-sizes");
   };
 
   const hasActiveFilters =

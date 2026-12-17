@@ -182,17 +182,49 @@ export default async function FinancialsPage({
     });
   });
 
-  // 2. Fetch all Purchase Invoices. The active tab date range is applied below.
-  let purchaseInvoicesRaw: any[] = [];
-  try {
-    purchaseInvoicesRaw = await (prisma as any).purchaseInvoice.findMany({
-      where: {},
-      include: { supplier: true },
-      orderBy: { invoiceDate: "desc" },
-    });
-  } catch (e) {
-    console.error("PurchaseInvoice query error:", e);
-  }
+  // 2. Fetch all Purchase Invoices, Suppliers & Supplier Payments.
+  const [purchaseInvoicesRaw, supplierPaymentsRaw, suppliersRaw] = await Promise.all([
+    (prisma as any).purchaseInvoice
+      .findMany({
+        where: {},
+        include: { supplier: true },
+        orderBy: { invoiceDate: "desc" },
+      })
+      .catch((e: unknown) => {
+        console.error("PurchaseInvoice query error:", e);
+        return [];
+      }),
+    ((prisma as any).supplierPayment
+      ? (prisma as any).supplierPayment.findMany({
+          orderBy: { date: "desc" },
+        })
+      : Promise.resolve([])
+    ).catch((e: unknown) => {
+      console.error("SupplierPayment query error:", e);
+      return [];
+    }),
+    (prisma as any).supplier
+      .findMany({
+        include: {
+          invoices: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              invoiceDate: true,
+              total: true,
+              amountPaid: true,
+              status: true,
+            },
+            orderBy: [{ invoiceDate: "asc" }, { createdAt: "asc" }],
+          },
+        },
+        orderBy: { name: "asc" },
+      })
+      .catch((e: unknown) => {
+        console.error("Supplier query error:", e);
+        return [];
+      }),
+  ]) as [any[], any[], any[]];
   // 3. Fetch all Expenses. The active tab date range is applied below.
   let expensesRaw: any[] = [];
   try {
@@ -268,9 +300,22 @@ export default async function FinancialsPage({
   const grossMarginPct = totalSales > 0 ? Math.round((grossProfit / totalSales) * 100) : 0;
 
   const totalPurchaseInvoicesAmount = purchaseInvoicesRaw.reduce(
-    (sum, pi) => sum + Number(pi.total || 0),
+    (sum, pi) => sum + Number(pi.amountPaid ?? 0),
     0,
   );
+
+  const nonCashSupplierPayments = supplierPaymentsRaw.reduce(
+    (acc, sp) => {
+      const acct = sp.paymentAccount || "cash";
+      if (acct !== "cash") {
+        acc[acct] = (acc[acct] || 0) + Number(sp.amount || 0);
+      }
+      return acc;
+    },
+    { instapay_visa: 0, wallet: 0 } as Record<string, number>,
+  );
+  const totalNonCashSupplierPayments =
+    (nonCashSupplierPayments.instapay_visa || 0) + (nonCashSupplierPayments.wallet || 0);
 
   const incomeByAccount = expensesInRange.reduce(
     (acc, exp) => {
@@ -282,7 +327,7 @@ export default async function FinancialsPage({
     { cash: 0, instapay_visa: 0, wallet: 0 } as Record<string, number>
   );
 
-  // 5. Payment Accounts Liquidity (all sales & purchase invoices flow through Cash unless transferred)
+  // 5. Payment Accounts Liquidity (all sales & purchase invoices flow through Cash unless paid via another account or transferred)
   const cashSales = totalSales;
   const instapaySales = 0;
   const walletSales = 0;
@@ -291,17 +336,19 @@ export default async function FinancialsPage({
     cashSales +
     incomeByAccount.cash -
     expensesByAccount.cash -
-    totalPurchaseInvoicesAmount +
+    (totalPurchaseInvoicesAmount - totalNonCashSupplierPayments) +
     transferAdjustments.cash;
   const instapayVisa =
     instapaySales +
     incomeByAccount.instapay_visa -
-    expensesByAccount.instapay_visa +
+    expensesByAccount.instapay_visa -
+    (nonCashSupplierPayments.instapay_visa || 0) +
     transferAdjustments.instapay_visa;
   const wallet =
     walletSales +
     incomeByAccount.wallet -
-    expensesByAccount.wallet +
+    expensesByAccount.wallet -
+    (nonCashSupplierPayments.wallet || 0) +
     transferAdjustments.wallet;
   const totalLiquidity = cashOnHand + instapayVisa + wallet;
 
@@ -434,7 +481,10 @@ export default async function FinancialsPage({
           id: `pi-${pi.id}`,
           type: "expense",
           title: `فاتورة شراء: ${pi.invoiceNumber}${pi.supplier?.name ? ` (${pi.supplier.name})` : ""}`,
-          amount: Number(pi.total),
+          amount: Number(pi.amountPaid ?? 0),
+          invoiceTotal: Number(pi.total ?? 0),
+          invoiceStatus: pi.status || "paid",
+          invoiceId: pi.id,
           category: "purchase_invoice",
           paymentAccount: "cash",
           date: pi.invoiceDate.toISOString(),
@@ -442,6 +492,36 @@ export default async function FinancialsPage({
           isPurchaseInvoice: true,
         })),
       ]}
+      supplierPayments={supplierPaymentsRaw.map((sp) => ({
+        id: sp.id,
+        supplierId: sp.supplierId,
+        amount: Number(sp.amount || 0),
+        paymentAccount: sp.paymentAccount || "cash",
+        date: sp.date.toISOString(),
+      }))}
+      suppliersDebtSummary={suppliersRaw.map((sup) => {
+        const totalPurchases = (sup.invoices || []).reduce((s: number, inv: any) => s + Number(inv.total || 0), 0);
+        const totalPaid = (sup.invoices || []).reduce((s: number, inv: any) => s + Number(inv.amountPaid || 0), 0);
+        const openInvoices = (sup.invoices || [])
+          .map((inv: any) => ({
+            id: inv.id as string,
+            invoiceNumber: inv.invoiceNumber as string,
+            invoiceDate: new Date(inv.invoiceDate).toISOString(),
+            total: Number(inv.total || 0),
+            amountPaid: Number(inv.amountPaid || 0),
+            remaining: Math.max(0, Number(inv.total || 0) - Number(inv.amountPaid || 0)),
+          }))
+          .filter((inv: any) => inv.remaining > 0.005);
+        return {
+          id: sup.id as string,
+          name: sup.name as string,
+          totalPurchases,
+          totalPaid,
+          totalRemaining: Math.max(0, totalPurchases - totalPaid),
+          openInvoicesCount: openInvoices.length,
+          openInvoices,
+        };
+      })}
       transfers={transfersRaw.map((t) => ({
         id: t.id,
         fromAccount: t.fromAccount,

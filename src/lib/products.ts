@@ -8,6 +8,7 @@ import {
   CatalogProduct,
 } from "@/lib/productCatalog";
 import { getProductPath, slugifyProductName } from "@/lib/productSlug";
+import { sortProductsByAvailableSizes } from "@/lib/productSorting";
 
 function buildVariants(product: CatalogProduct) {
   return product.sizes.map((size, index) => ({
@@ -131,8 +132,8 @@ function serializeProduct(product: SelectedProduct): ProductWithVariants {
 }
 
 const getCachedActiveProducts = unstable_cache(
-  async () => (await fetchActiveProducts()).map(serializeProduct),
-  ["deroma-active-products-v2"],
+  async () => sortProductsByAvailableSizes((await fetchActiveProducts()).map(serializeProduct)),
+  ["deroma-active-products-v3"],
   { revalidate: PRODUCT_CACHE_SECONDS, tags: ["products"] },
 );
 
@@ -182,20 +183,43 @@ export const getActiveProducts = cache(async function getActiveProducts(): Promi
 
 const HOME_SHELF_LIMIT = 12;
 
-async function fetchHomeShelfProducts(configuredIds: string[]) {
+async function fetchHomeShelfProducts(
+  configuredIds: string[],
+  options?: { sortByAvailableSizes?: boolean },
+) {
+  const shouldSortBySizes = Boolean(options?.sortByAvailableSizes);
+
   if (configuredIds.length > 0) {
-    const limitedIds = configuredIds.slice(0, HOME_SHELF_LIMIT);
+    const targetIds = shouldSortBySizes ? configuredIds : configuredIds.slice(0, HOME_SHELF_LIMIT);
     const configuredProducts = await prisma.product.findMany({
-      where: { id: { in: limitedIds }, status: "active" },
+      where: { id: { in: targetIds }, status: "active" },
       select: PRODUCT_SELECT,
     });
 
     if (configuredProducts.length > 0) {
       const productsById = new Map(configuredProducts.map((product) => [product.id, product]));
-      return limitedIds
+      const ordered = targetIds
         .map((id) => productsById.get(id))
         .filter((product): product is (typeof configuredProducts)[number] => Boolean(product));
+
+      if (shouldSortBySizes) {
+        const serializedSorted = sortProductsByAvailableSizes(ordered.map(serializeProduct));
+        return serializedSorted.slice(0, HOME_SHELF_LIMIT).map((item) => productsById.get(item.id)!);
+      }
+
+      return ordered;
     }
+  }
+
+  if (shouldSortBySizes) {
+    const activeProducts = await prisma.product.findMany({
+      where: { status: "active" },
+      select: PRODUCT_SELECT,
+      orderBy: [{ shopSortOrder: "asc" }, { createdAt: "desc" }],
+    });
+    const productsById = new Map(activeProducts.map((product) => [product.id, product]));
+    const serializedSorted = sortProductsByAvailableSizes(activeProducts.map(serializeProduct));
+    return serializedSorted.slice(0, HOME_SHELF_LIMIT).map((item) => productsById.get(item.id)!);
   }
 
   return prisma.product.findMany({
@@ -220,7 +244,7 @@ export async function getHomeProducts(input: {
     const bestSellerIds = Array.from(new Set((input.bestSellerProductIds || []).filter(Boolean)));
 
     const [forYou, bestSellers, totalProductCount] = await Promise.all([
-      fetchHomeShelfProducts(forYouIds),
+      fetchHomeShelfProducts(forYouIds, { sortByAvailableSizes: true }),
       fetchHomeShelfProducts(bestSellerIds),
       prisma.product.count({ where: { status: "active" } }),
     ]);

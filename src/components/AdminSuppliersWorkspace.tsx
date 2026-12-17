@@ -7,8 +7,8 @@ import { createSupplierAction, deleteSupplierAction } from "@/app/admin/supplier
 import SafeActionForm from "@/components/SafeActionForm";
 import { useAdminI18n } from "@/providers/AdminI18nContext";
 
-export type SupplierCard = { id: string; name: string; phone: string | null; email: string | null; address: string | null; notes: string | null; productCount: number; invoiceCount: number; invoiceTotal: number };
-export type InvoiceCard = { id: string; invoiceNumber: string; supplierId: string; supplierName: string; invoiceDate: string; status: string; total: number; itemCount: number };
+export type SupplierCard = { id: string; name: string; phone: string | null; email: string | null; address: string | null; notes: string | null; productCount: number; invoiceCount: number; invoiceTotal: number; invoicePaid: number; invoiceRemaining: number };
+export type InvoiceCard = { id: string; invoiceNumber: string; supplierId: string; supplierName: string; invoiceDate: string; status: string; total: number; amountPaid: number; itemCount: number };
 
 const tabs = ["suppliers", "invoices"] as const;
 
@@ -204,9 +204,22 @@ function SupplierGrid({ suppliers }: { suppliers: SupplierCard[] }) {
             </div>
           </div>
 
-          <p className="relative mt-3 text-[10px] font-bold text-[#D8B46A] sm:mt-4">
-            {isRtl ? "إجمالي المشتريات: " : "Purchases: "} {formatPrice(supplier.invoiceTotal)}
-          </p>
+          <div className="relative mt-3 flex items-center justify-between gap-2 sm:mt-4">
+            <p className="text-[10px] font-bold text-[#D8B46A]">
+              {isRtl ? "إجمالي المشتريات: " : "Purchases: "} {formatPrice(supplier.invoiceTotal)}
+            </p>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                supplier.invoiceRemaining > 0.005
+                  ? "bg-rose-50 text-rose-700 border border-rose-200"
+                  : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+              }`}
+            >
+              {supplier.invoiceRemaining > 0.005
+                ? (isRtl ? `المتبقي للتاجر: ${formatPrice(supplier.invoiceRemaining)}` : `Due: ${formatPrice(supplier.invoiceRemaining)}`)
+                : (isRtl ? "خالص" : "Settled")}
+            </span>
+          </div>
         </div>
       ))}
     </div>
@@ -231,9 +244,28 @@ function InvoiceGrid({ invoices }: { invoices: InvoiceCard[] }) {
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fff7df] text-[#942E3A] sm:h-11 sm:w-11 sm:rounded-2xl">
                 <FileText className="h-4 w-4 sm:h-5 sm:w-5" />
               </div>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[8px] font-bold text-emerald-700 sm:px-2.5 sm:py-1 sm:text-[9px]">
-                {isRtl ? "مدفوعة" : "Paid"}
-              </span>
+              {(() => {
+                const remaining = Math.max(0, invoice.total - invoice.amountPaid);
+                const isPaid = remaining <= 0.005;
+                const isUnpaid = invoice.amountPaid <= 0.005 && !isPaid;
+                return (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[8px] font-bold sm:px-2.5 sm:py-1 sm:text-[9px] ${
+                      isPaid
+                        ? "bg-emerald-50 text-emerald-700"
+                        : isUnpaid
+                          ? "bg-rose-50 text-rose-700"
+                          : "bg-amber-50 text-amber-700"
+                    }`}
+                  >
+                    {isPaid
+                      ? (isRtl ? "مدفوعة" : "Paid")
+                      : isUnpaid
+                        ? (isRtl ? "آجل" : "Deferred")
+                        : (isRtl ? "جزئي" : "Partial")}
+                  </span>
+                );
+              })()}
             </div>
 
             <p className="mt-3 text-[9px] font-bold uppercase tracking-[0.18em] text-[#D8B46A] truncate sm:mt-5 sm:text-[10px]">
@@ -253,6 +285,13 @@ function InvoiceGrid({ invoices }: { invoices: InvoiceCard[] }) {
             <div>
               <span className="block text-[9px] uppercase tracking-wide text-[#6B1F2A]/50 sm:text-[10px]">{isRtl ? "الإجمالي" : "Total"}</span>
               <strong className="font-playfair text-base text-[#942E3A] sm:text-xl">{formatPrice(invoice.total)}</strong>
+              {invoice.total - invoice.amountPaid > 0.005 && (
+                <span className="block text-[9px] font-bold text-rose-700">
+                  {isRtl
+                    ? `مدفوع ${formatPrice(invoice.amountPaid)} · متبقي ${formatPrice(invoice.total - invoice.amountPaid)}`
+                    : `Paid ${formatPrice(invoice.amountPaid)} · Due ${formatPrice(invoice.total - invoice.amountPaid)}`}
+                </span>
+              )}
             </div>
             <Link
               href={`/admin/suppliers/invoices/${invoice.id}?edit=1`}

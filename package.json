@@ -25,6 +25,7 @@
     "db:sort-shop": "tsx scripts/sort-shop-products.ts",
     "db:normalize-product-catalog": "tsx scripts/normalize-product-catalog.ts",
     "db:replace-feedback": "tsx scripts/replace-customer-feedback.ts",
+    "db:sync-expenses": "tsx scripts/sync-expenses-from-excel.ts",
     "worker": "tsx src/worker.ts"
   },
   "dependencies": {
