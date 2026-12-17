@@ -32,6 +32,8 @@ export type ExistingInvoiceInitialData = {
   notes: string | null;
   shippingCost: number;
   discount: number;
+  amountPaid?: number;
+  status?: string;
   items: Array<{
     invoiceItemId: string;
     variantId: string;
@@ -179,8 +181,25 @@ export default function AdminPurchaseInvoiceForm({
   const [notes, setNotes] = useState(isEdit && initialInvoice ? (initialInvoice.notes || "") : "");
   const [shippingCost, setShippingCost] = useState(isEdit && initialInvoice ? initialInvoice.shippingCost : 0);
   const [discount, setDiscount] = useState(isEdit && initialInvoice ? initialInvoice.discount : 0);
-  const [paymentMode, setPaymentMode] = useState<"paid" | "partial" | "unpaid">("paid");
-  const [partialPaidAmount, setPartialPaidAmount] = useState("");
+  const [paymentMode, setPaymentMode] = useState<"paid" | "partial" | "unpaid">(() => {
+    if (!isEdit || !initialInvoice) return "paid";
+    const initialSubtotal = initialInvoice.items.reduce(
+      (sum, item) => sum + Number(item.quantity || 0) * Number(item.wholesalePrice || 0),
+      0,
+    );
+    const initialTotal = Math.max(
+      0,
+      initialSubtotal + Number(initialInvoice.shippingCost || 0) - Number(initialInvoice.discount || 0),
+    );
+    const paid = Number(initialInvoice.amountPaid ?? initialTotal);
+    if (paid <= 0.005 && initialTotal > 0.005) return "unpaid";
+    if (paid < initialTotal - 0.005) return "partial";
+    return "paid";
+  });
+  const [partialPaidAmount, setPartialPaidAmount] = useState(() => {
+    if (!isEdit || !initialInvoice) return "";
+    return initialInvoice.amountPaid !== undefined ? String(initialInvoice.amountPaid) : "";
+  });
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState("");
   const [supplierError, setSupplierError] = useState("");
@@ -628,27 +647,32 @@ export default function AdminPurchaseInvoiceForm({
     notes,
   })));
 
+  const liveFinalTotal = Math.max(
+    0,
+    summary.subtotal + (isEdit ? Number(shippingCost || 0) : 0) - (isEdit ? Number(discount || 0) : 0),
+  );
+
   return (
     <form action={invoiceAction} className="space-y-4 sm:space-y-5 text-right">
       {isEdit && initialInvoice && <input type="hidden" name="invoiceId" value={initialInvoice.id} />}
       <input type="hidden" name="items" value={serializedLines} />
       <input type="hidden" name="newProducts" value={pendingProducts.length ? JSON.stringify(pendingProducts) : ""} />
+      <input type="hidden" name="paymentMode" value={paymentMode} />
+      <input
+        type="hidden"
+        name="amountPaid"
+        value={
+          paymentMode === "paid"
+            ? String(liveFinalTotal)
+            : paymentMode === "partial"
+              ? String(Math.max(0, Number(partialPaidAmount) || 0))
+              : "0"
+        }
+      />
       {!isEdit && (
         <>
           <input type="hidden" name="shippingCost" value="0" />
           <input type="hidden" name="discount" value="0" />
-          <input type="hidden" name="paymentMode" value={paymentMode} />
-          <input
-            type="hidden"
-            name="amountPaid"
-            value={
-              paymentMode === "paid"
-                ? String(summary.subtotal)
-                : paymentMode === "partial"
-                  ? String(Math.max(0, Number(partialPaidAmount) || 0))
-                  : "0"
-            }
-          />
         </>
       )}
 
@@ -1346,7 +1370,7 @@ function InvoiceSummary({
           <strong className="text-[#942E3A]">{formatPrice(retailValue)}</strong>
         </p>
 
-        {!isEdit && onPaymentModeChange && (
+        {onPaymentModeChange && (
           <div className="space-y-2.5 border-t border-[#942E3A]/10 pt-3">
             <span className="block text-[10px] font-bold uppercase tracking-wide text-[#6B1F2A]/75">
               {isRtl ? "حالة سداد الفاتورة" : "Payment status"}

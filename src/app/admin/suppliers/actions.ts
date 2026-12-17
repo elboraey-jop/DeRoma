@@ -346,6 +346,8 @@ export async function updatePurchaseInvoiceAction(formData: FormData) {
   const notes = String(formData.get("notes") || "").trim() || null;
   const shippingCost = Number(formData.get("shippingCost") || 0);
   const discount = Number(formData.get("discount") || 0);
+  const paymentMode = String(formData.get("paymentMode") || "").trim();
+  const rawAmountPaid = Number(formData.get("amountPaid") || 0);
   const items = parseInvoiceItems(formData.get("items"));
   const newProducts = parseNewProducts(formData.get("newProducts"), formData.get("newProduct"));
 
@@ -354,6 +356,12 @@ export async function updatePurchaseInvoiceAction(formData: FormData) {
   }
   if (!Number.isFinite(shippingCost) || shippingCost < 0 || !Number.isFinite(discount) || discount < 0) {
     throw new Error("قيمة الشحن والخصم يجب أن تكون أرقاماً صحيحة.");
+  }
+  if (paymentMode && !["paid", "partial", "unpaid"].includes(paymentMode)) {
+    throw new Error("حالة سداد الفاتورة غير صالحة.");
+  }
+  if (paymentMode === "partial" && (!Number.isFinite(rawAmountPaid) || rawAmountPaid < 0)) {
+    throw new Error("المبلغ المدفوع يجب أن يكون رقماً صحيحاً.");
   }
   if (!items.length && !newProducts.length) {
     throw new Error("يجب أن تحتوي الفاتورة على صنف واحد على الأقل.");
@@ -575,16 +583,18 @@ export async function updatePurchaseInvoiceAction(formData: FormData) {
       0,
     );
     const total = Math.max(0, subtotal + shippingCost - discount);
-    const currentPaid = Number(existing.amountPaid || 0);
-    const nextAmountPaid = Math.min(currentPaid, total);
-    const nextStatus =
-      nextAmountPaid <= 0
-        ? total <= 0
-          ? "paid"
-          : "unpaid"
-        : nextAmountPaid >= total - 0.005
-          ? "paid"
-          : "partial";
+    let nextAmountPaid = Math.min(Number(existing.amountPaid || 0), total);
+    if (paymentMode === "paid") {
+      nextAmountPaid = total;
+    } else if (paymentMode === "unpaid") {
+      nextAmountPaid = 0;
+    } else if (paymentMode === "partial") {
+      if (rawAmountPaid > total + 0.01) {
+        throw new Error("المبلغ المدفوع لا يمكن أن يتجاوز صافي إجمالي الفاتورة.");
+      }
+      nextAmountPaid = Math.min(total, Math.max(0, rawAmountPaid));
+    }
+    const nextStatus = computeInvoiceStatus(nextAmountPaid, total);
 
     await tx.purchaseInvoice.update({
       where: { id: invoiceId },

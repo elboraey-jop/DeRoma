@@ -81,6 +81,8 @@ export default function AdminPurchaseInvoiceDetailsView({
     notes: invoice.notes,
     shippingCost: invoice.shippingCost,
     discount: invoice.discount,
+    amountPaid: invoice.amountPaid,
+    status: invoice.status,
     items: invoice.productGroups.flatMap(({ product, items }) =>
       items.map((item) => ({
         invoiceItemId: item.id,
