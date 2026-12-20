@@ -626,6 +626,145 @@ export async function updatePurchaseInvoiceAction(formData: FormData) {
   return { success: true };
 }
 
+export async function deletePurchaseInvoiceAction(invoiceId: string) {
+  await requireAdmin();
+
+  const id = String(invoiceId || "").trim();
+  if (!id) throw new Error("معرّف الفاتورة مطلوب.");
+
+  const result = await prisma.$transaction(async (tx) => {
+    const invoice = await tx.purchaseInvoice.findUnique({
+      where: { id },
+      include: {
+        supplier: { select: { id: true, name: true } },
+        items: {
+          include: {
+            product: { select: { id: true, name: true, sku: true } },
+            variant: { select: { id: true, size: true, stock: true } },
+            lot: true,
+          },
+          orderBy: { id: "asc" },
+        },
+      },
+    });
+
+    if (!invoice) {
+      throw new Error("الفاتورة غير موجودة أو تم حذفها بالفعل.");
+    }
+
+    // Validate stock/lot reversals before mutating anything.
+    // Products and variants are NEVER deleted — only the quantities added by this invoice are reversed.
+    const problems: string[] = [];
+    for (const item of invoice.items) {
+      const lotRemaining = item.lot ? item.lot.remaining : item.quantity;
+      const soldFromLot = item.lot ? Math.max(0, item.lot.quantity - item.lot.remaining) : 0;
+
+      if (item.lot && (soldFromLot > 0 || lotRemaining !== item.quantity)) {
+        problems.push(
+          `${item.product.name} (مقاس ${item.variant.size}): تم بيع ${soldFromLot} قطعة من أصل ${item.quantity} من هذه الفاتورة.`,
+        );
+      }
+
+      if (item.variant.stock < item.quantity) {
+        problems.push(
+          `${item.product.name} (مقاس ${item.variant.size}): المخزون الحالي (${item.variant.stock}) أقل من كمية الفاتورة (${item.quantity}).`,
+        );
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `لا يمكن حذف الفاتورة حالياً لأن بعض الكميات تم بيعها أو تعديلها:\n- ${problems.join("\n- ")}`,
+      );
+    }
+
+    // Reverse supplier payment allocations pointing to this invoice so the money returns to its payment account.
+    const supplierPayments = await tx.supplierPayment.findMany({
+      where: { supplierId: invoice.supplierId },
+    });
+
+    let reversedPaymentsAmount = 0;
+    const affectedPaymentInvoiceIds = new Set<string>();
+
+    for (const payment of supplierPayments) {
+      const rawAllocations = Array.isArray(payment.allocations)
+        ? (payment.allocations as Array<{ invoiceId?: string; invoiceNumber?: string; amount?: number }>)
+        : [];
+      const matching = rawAllocations.filter((a) => a?.invoiceId === invoice.id);
+      if (matching.length === 0) continue;
+
+      const removedAmount = matching.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+      const remainingAllocations = rawAllocations.filter((a) => a?.invoiceId !== invoice.id);
+      const nextPaymentAmount = Number((Number(payment.amount) - removedAmount).toFixed(2));
+      reversedPaymentsAmount += removedAmount;
+
+      for (const a of remainingAllocations) {
+        if (a?.invoiceId) affectedPaymentInvoiceIds.add(a.invoiceId);
+      }
+
+      if (remainingAllocations.length === 0 || nextPaymentAmount <= 0.005) {
+        await tx.supplierPayment.delete({ where: { id: payment.id } });
+      } else {
+        await tx.supplierPayment.update({
+          where: { id: payment.id },
+          data: {
+            amount: nextPaymentAmount,
+            allocations: remainingAllocations,
+          },
+        });
+      }
+    }
+
+    // Reverse stock quantities & delete inventory lots and invoice items (keeping products & variants intact).
+    let totalUnitsReversed = 0;
+    for (const item of invoice.items) {
+      await tx.productVariant.update({
+        where: { id: item.variantId },
+        data: { stock: { decrement: item.quantity } },
+      });
+      totalUnitsReversed += item.quantity;
+
+      if (item.lot) {
+        await tx.inventoryLot.delete({ where: { id: item.lot.id } });
+      }
+
+      await tx.purchaseInvoiceItem.delete({ where: { id: item.id } });
+    }
+
+    await tx.purchaseInvoice.delete({ where: { id: invoice.id } });
+
+    return {
+      supplierId: invoice.supplierId,
+      invoiceNumber: invoice.invoiceNumber,
+      totalUnitsReversed,
+      reversedAmountPaid: Number(invoice.amountPaid),
+      reversedPaymentsAmount,
+      affectedPaymentInvoiceIds: Array.from(affectedPaymentInvoiceIds),
+    };
+  }, { maxWait: 20000, timeout: 120000 });
+
+  revalidateTag("products", "max");
+  revalidatePath("/admin/suppliers");
+  revalidatePath(`/admin/suppliers/${result.supplierId}`);
+  revalidatePath("/admin/financials");
+  revalidatePath("/admin/inventory");
+  revalidatePath("/admin/products");
+  revalidatePath("/");
+  revalidatePath("/shop");
+  for (const otherInvoiceId of result.affectedPaymentInvoiceIds) {
+    revalidatePath(`/admin/suppliers/invoices/${otherInvoiceId}`);
+  }
+
+  return {
+    success: true,
+    supplierId: result.supplierId,
+    invoiceNumber: result.invoiceNumber,
+    totalUnitsReversed: result.totalUnitsReversed,
+    reversedAmountPaid: result.reversedAmountPaid,
+    reversedPaymentsAmount: result.reversedPaymentsAmount,
+  };
+}
+
 type PaymentAllocation = {
   invoiceId: string;
   invoiceNumber: string;

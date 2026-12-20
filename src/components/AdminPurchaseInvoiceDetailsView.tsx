@@ -3,13 +3,14 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Package, Edit3, X } from "lucide-react";
+import { Package, Edit3, X, Trash2, AlertTriangle, Loader2, CheckCircle2 } from "lucide-react";
 import AdminBackButton from "@/components/AdminBackButton";
 import AdminPurchaseInvoiceForm, {
   type ExistingInvoiceInitialData,
   type VariantOption,
 } from "@/components/AdminPurchaseInvoiceForm";
 import type { CatalogOption, RelatedProduct, Supplier } from "@/components/AdminProductCreateForm";
+import { deletePurchaseInvoiceAction } from "@/app/admin/suppliers/actions";
 import { useAdminI18n } from "@/providers/AdminI18nContext";
 
 export type PurchaseInvoiceDetailsProps = {
@@ -29,6 +30,8 @@ export type PurchaseInvoiceDetailsProps = {
     total: number;
     amountPaid: number;
     status: string;
+    allocatedPaymentsCount?: number;
+    allocatedPaymentsTotal?: number;
     supplier: {
       id: string;
       name: string;
@@ -72,6 +75,66 @@ export default function AdminPurchaseInvoiceDetailsView({
   const router = useRouter();
 
   const [isEditing, setIsEditing] = useState(initialEdit);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const deleteSummary = useMemo(() => {
+    const allItems = invoice.productGroups.flatMap(({ product, items }) =>
+      items.map((item) => ({ ...item, productName: product.name })),
+    );
+    const totalUnits = allItems.reduce((sum, item) => sum + item.quantity, 0);
+    const blockers: string[] = [];
+    for (const item of allItems) {
+      const soldQty = Math.max(0, item.quantity - item.remaining);
+      if (soldQty > 0) {
+        blockers.push(
+          isRtl
+            ? `${item.productName} (مقاس ${item.size}): تم بيع ${formatNumber(soldQty)} قطعة من أصل ${formatNumber(item.quantity)}`
+            : `${item.productName} (size ${item.size}): ${soldQty} of ${item.quantity} already sold`,
+        );
+      } else if (item.stock < item.quantity) {
+        blockers.push(
+          isRtl
+            ? `${item.productName} (مقاس ${item.size}): المخزون الحالي (${formatNumber(item.stock)}) أقل من كمية الفاتورة (${formatNumber(item.quantity)})`
+            : `${item.productName} (size ${item.size}): current stock (${item.stock}) is below invoice qty (${item.quantity})`,
+        );
+      }
+    }
+    const remainingDebt = Math.max(0, invoice.total - invoice.amountPaid);
+    return {
+      linesCount: allItems.length,
+      productsCount: invoice.productGroups.length,
+      totalUnits,
+      remainingDebt,
+      allocatedPaymentsCount: invoice.allocatedPaymentsCount ?? 0,
+      allocatedPaymentsTotal: invoice.allocatedPaymentsTotal ?? 0,
+      blockers,
+      canDelete: blockers.length === 0,
+    };
+  }, [invoice, isRtl, formatNumber]);
+
+  const handleConfirmDelete = async () => {
+    setDeleteError(null);
+    setIsDeleting(true);
+    try {
+      const result = await deletePurchaseInvoiceAction(invoice.id);
+      if (result?.success) {
+        setShowDeleteModal(false);
+        router.push(`/admin/suppliers/${result.supplierId}`);
+        router.refresh();
+      }
+    } catch (error) {
+      setDeleteError(
+        error instanceof Error
+          ? error.message
+          : isRtl
+            ? "تعذر حذف الفاتورة، حاول مرة أخرى."
+            : "Failed to delete invoice. Please try again.",
+      );
+      setIsDeleting(false);
+    }
+  };
 
   const initialInvoiceData = useMemo<ExistingInvoiceInitialData>(() => ({
     id: invoice.id,
@@ -129,14 +192,27 @@ export default function AdminPurchaseInvoiceDetailsView({
               <span>{isRtl ? "تعديل الفاتورة" : "Edit Invoice"}</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsEditing(false)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-white px-3.5 py-2 text-xs font-bold text-[#6B1F2A] hover:bg-[#FFF9EB] transition cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-              <span>{isRtl ? "إلغاء التعديل" : "Cancel"}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteError(null);
+                  setShowDeleteModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 hover:border-rose-300 transition cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>{isRtl ? "حذف الفاتورة" : "Delete Invoice"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditing(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#942E3A]/20 bg-white px-3.5 py-2 text-xs font-bold text-[#6B1F2A] hover:bg-[#FFF9EB] transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+                <span>{isRtl ? "إلغاء التعديل" : "Cancel"}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -338,6 +414,171 @@ export default function AdminPurchaseInvoiceDetailsView({
             );
           })()}
         </section>
+      )}
+
+      {showDeleteModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+          onClick={() => {
+            if (!isDeleting) setShowDeleteModal(false);
+          }}
+        >
+          <div
+            dir={isRtl ? "rtl" : "ltr"}
+            className="w-full max-w-lg rounded-2xl border border-[#942E3A]/15 bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-700">
+                  <Trash2 className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="font-playfair text-lg font-black text-[#6B1F2A]">
+                    {isRtl ? "حذف الفاتورة بذكاء" : "Smart Invoice Deletion"}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#6B1F2A]/65">
+                    {invoice.invoiceNumber} · <span data-admin-i18n-skip>{invoice.supplier.name}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setShowDeleteModal(false)}
+                className="rounded-lg p-1.5 text-[#6B1F2A]/60 transition hover:bg-[#FFF9EB] hover:text-[#6B1F2A] disabled:opacity-50 cursor-pointer"
+                aria-label={isRtl ? "إغلاق" : "Close"}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-[#942E3A]/10 bg-[#FFF9EB]/60 p-4 text-xs text-[#6B1F2A]">
+              <p className="font-bold text-[#942E3A]">
+                {isRtl ? "ماذا سيحدث عند حذف الفاتورة:" : "What will happen when deleted:"}
+              </p>
+              <ul className="space-y-2">
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>
+                    {isRtl ? (
+                      <>
+                        سيتم خصم <strong>{formatNumber(deleteSummary.totalUnits)} قطعة</strong> من مخزون{" "}
+                        <strong>{formatNumber(deleteSummary.linesCount)} مقاس</strong> وحذف دفعات المخزون الخاصة بهذه الفاتورة فقط،{" "}
+                        <strong className="text-emerald-700">بدون حذف المنتجات أو المقاسات نفسها</strong>.
+                      </>
+                    ) : (
+                      <>
+                        <strong>{deleteSummary.totalUnits} units</strong> across{" "}
+                        <strong>{deleteSummary.linesCount} size lines</strong> will be subtracted from stock and their inventory lots removed —{" "}
+                        <strong className="text-emerald-700">products and variants are kept</strong>.
+                      </>
+                    )}
+                  </span>
+                </li>
+
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>
+                    {isRtl ? (
+                      <>
+                        سيتم عكس المبلغ المدفوع <strong>{formatPrice(invoice.amountPaid)}</strong> وإرجاعه للخزينة/السيولة في الشؤون المالية
+                        {deleteSummary.remainingDebt > 0.005 ? (
+                          <>
+                            {" "}وإلغاء المديونية المتبقية للمورد <strong>{formatPrice(deleteSummary.remainingDebt)}</strong>
+                          </>
+                        ) : null}
+                        .
+                      </>
+                    ) : (
+                      <>
+                        Paid amount <strong>{formatPrice(invoice.amountPaid)}</strong> will be reversed in Financials
+                        {deleteSummary.remainingDebt > 0.005 ? (
+                          <>
+                            {" "}and remaining supplier debt <strong>{formatPrice(deleteSummary.remainingDebt)}</strong> will be cleared
+                          </>
+                        ) : null}
+                        .
+                      </>
+                    )}
+                  </span>
+                </li>
+
+                {deleteSummary.allocatedPaymentsCount > 0 && (
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      {isRtl ? (
+                        <>
+                          سيتم تعديل/إلغاء <strong>{formatNumber(deleteSummary.allocatedPaymentsCount)} دفعة مورد</strong> مخصصة لهذه الفاتورة بإجمالي{" "}
+                          <strong>{formatPrice(deleteSummary.allocatedPaymentsTotal)}</strong> تلقائياً.
+                        </>
+                      ) : (
+                        <>
+                          <strong>{deleteSummary.allocatedPaymentsCount} supplier payment(s)</strong> allocated to this invoice totaling{" "}
+                          <strong>{formatPrice(deleteSummary.allocatedPaymentsTotal)}</strong> will be reversed automatically.
+                        </>
+                      )}
+                    </span>
+                  </li>
+                )}
+              </ul>
+            </div>
+
+            {!deleteSummary.canDelete && (
+              <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+                <div className="flex items-center gap-2 font-bold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {isRtl
+                      ? "لا يمكن حذف هذه الفاتورة حالياً:"
+                      : "This invoice cannot be deleted right now:"}
+                  </span>
+                </div>
+                <ul className="mt-2 list-inside list-disc space-y-1 text-[11px]">
+                  {deleteSummary.blockers.map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {deleteError && (
+              <div className="mt-3 whitespace-pre-line rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setShowDeleteModal(false)}
+                className="rounded-xl border border-[#942E3A]/20 bg-white px-4 py-2 text-xs font-bold text-[#6B1F2A] transition hover:bg-[#FFF9EB] disabled:opacity-50 cursor-pointer"
+              >
+                {isRtl ? "تراجع" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                disabled={!deleteSummary.canDelete || isDeleting}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>{isRtl ? "جاري الحذف وعكس الكميات والفلوس..." : "Deleting & reversing..."}</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4" />
+                    <span>{isRtl ? "تأكيد حذف الفاتورة" : "Confirm Delete"}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

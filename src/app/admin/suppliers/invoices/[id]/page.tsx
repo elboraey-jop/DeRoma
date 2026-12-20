@@ -36,6 +36,24 @@ export default async function PurchaseInvoiceDetailsPage({
   ]);
   if (!invoice) notFound();
 
+  const supplierPayments = await prisma.supplierPayment.findMany({
+    where: { supplierId: invoice.supplierId },
+    select: { id: true, amount: true, allocations: true },
+  }).catch(() => []);
+
+  let allocatedPaymentsCount = 0;
+  let allocatedPaymentsTotal = 0;
+  for (const payment of supplierPayments) {
+    const rawAllocations = Array.isArray(payment.allocations)
+      ? (payment.allocations as Array<{ invoiceId?: string; amount?: number }>)
+      : [];
+    const matching = rawAllocations.filter((a) => a?.invoiceId === invoice.id);
+    if (matching.length > 0) {
+      allocatedPaymentsCount += 1;
+      allocatedPaymentsTotal += matching.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+    }
+  }
+
   const variants = products.flatMap((product) => {
     const sizes = product.category === "shoes"
       ? ["36", "37", "38", "39", "40", "41", ...product.variants.map((variant) => variant.size)]
@@ -92,6 +110,8 @@ export default async function PurchaseInvoiceDetailsPage({
         total: Number(invoice.total),
         amountPaid: Number(invoice.amountPaid),
         status: invoice.status,
+        allocatedPaymentsCount,
+        allocatedPaymentsTotal,
         supplier: {
           id: invoice.supplier.id,
           name: invoice.supplier.name,
